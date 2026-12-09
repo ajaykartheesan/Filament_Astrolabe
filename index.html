@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Filament Astrolabe</title>
+    <link rel="stylesheet" href="css/style.css">
+    <script src="js/game.js" defer></script>
+</head>
+<body>
+    <div class="app-shell">
+        <header class="game-header">
+            <div class="brand-block">
+                <div class="meta-strip">
+                    <span class="meta-tag">ID: G1351</span>
+                    <span class="meta-tag">STRATEGY</span>
+                    <span class="meta-tag meta-tag--hard">DIFFICULTY: HARD</span>
+                </div>
+                <h1 class="game-title">FILAMENT ASTROLABE</h1>
+                <p class="game-subtitle">Triangulate Star Bearings Before Dawn.</p>
+            </div>
+
+            <section class="hud-panel" aria-label="Game Telemetry HUD">
+                <div class="hud-metric">
+                    <span class="hud-label">LEVEL</span>
+                    <span id="hud-level" class="hud-value">1</span>
+                </div>
+                <div class="hud-metric">
+                    <span class="hud-label">SCORE</span>
+                    <span id="hud-score" class="hud-value hud-value--gold">0</span>
+                </div>
+                <div class="hud-metric">
+                    <span class="hud-label">TIMER</span>
+                    <span id="hud-timer" class="hud-value">00:00</span>
+                </div>
+            </section>
+        </header>
+
+        <main class="game-workspace">
+            <section class="canvas-stage" aria-label="Central Astrolabe Viewport">
+                <div class="stage-bar">
+                    <span class="stage-label">VACUUM LABORATORY // OPTICAL CHAMBER 01</span>
+                    <span class="stage-signal">FILAMENT STANDBY</span>
+                </div>
+                <div class="canvas-frame">
+                    <canvas id="gameCanvas" width="960" height="600" aria-label="Filament Astrolabe Laboratory Canvas">
+                        Your browser does not support the HTML5 canvas element.
+                    </canvas>
+                </div>
+            </section>
+
+            <aside class="side-panel" aria-label="Status and Controls">
+                <section class="panel-card status-panel" aria-label="Game Status">
+                    <div class="panel-header">
+                        <h2 class="panel-title">GAME STATUS</h2>
+                        <span id="status-badge" class="status-badge status-badge--ready">READY</span>
+                    </div>
+                    <p id="game-status" class="status-message">
+                        Vacuum chamber stabilized. Astrolabe baseline initialized for Level 1.
+                    </p>
+                    <div class="panel-actions">
+                        <button type="button" id="btn-standby" class="lab-btn lab-btn--primary">
+                            Verify Readiness
+                        </button>
+                        <button type="button" id="btn-grid" class="lab-btn lab-btn--secondary">
+                            Toggle Lab Grid
+                        </button>
+                    </div>
+                </section>
+
+                <section class="panel-card instructions-panel" aria-label="Control Instructions">
+                    <div class="panel-header">
+                        <h2 class="panel-title">CONTROL INSTRUCTIONS</h2>
+                        <span class="panel-code">PHASE 02</span>
+                    </div>
+                    <ul class="instruction-list">
+                        <li class="instruction-item">
+                            <span class="key-cap">VERIFY</span>
+                            <span class="instruction-text">Run optical baseline check in the status console.</span>
+                        </li>
+                        <li class="instruction-item">
+                            <span class="key-cap">GRID</span>
+                            <span class="instruction-text">Toggle laboratory coordinate reference lines.</span>
+                        </li>
+                        <li class="instruction-item">
+                            <span class="key-cap">RINGS</span>
+                            <span class="instruction-text">Altitude ring calibration unlocks in later phases.</span>
+                        </li>
+                        <li class="instruction-item">
+                            <span class="key-cap">LOCK</span>
+                            <span class="instruction-text">Star-bearing triangulation unlocks in later phases.</span>
+                        </li>
+                    </ul>
+                </section>
+            </aside>
+        </main>
+    </div>
+</body>
+</html>
