@@ -2,19 +2,37 @@
     'use strict';
 
     /**
-     * Core configuration for Filament Astrolabe (Game ID: G1351).
-     * Logical coordinates are locked to 1200 x 700 regardless of display scaling.
+     * Supported lifecycle states for Filament Astrolabe.
      */
-    const GAME_CONFIG = {
+    const GAME_STATUS = Object.freeze({
+        READY: 'READY',
+        PLAYING: 'PLAYING',
+        PAUSED: 'PAUSED',
+        LEVEL_COMPLETED: 'LEVEL_COMPLETED',
+        GAME_OVER: 'GAME_OVER',
+        VICTORY: 'VICTORY'
+    });
+
+    /**
+     * Centralized immutable game configuration (Game ID: G1351).
+     * Kept strictly separate from mutable runtime gameState.
+     */
+    const GAME_CONFIG = Object.freeze({
         gameId: 'G1351',
-        title: 'Filament Astrolabe',
+        gameName: 'Filament Astrolabe',
         category: 'Strategy',
         difficulty: 'Hard',
+        totalLevels: 7,
+        initialLevel: 1,
+        initialScore: 0,
+        initialTimerSeconds: 180,
+        maxLives: 3,
+        initialTargets: 3,
         logicalWidth: 1200,
         logicalHeight: 700,
         minorGridStep: 40,
         majorGridStep: 160,
-        colors: {
+        colors: Object.freeze({
             voidBlack: '#02050b',
             deepSpace: '#040914',
             deepNavy: '#071122',
@@ -30,21 +48,40 @@
             tungstenDim: 'rgba(255, 190, 77, 0.32)',
             textPrimary: '#edf6ff',
             textMuted: '#89a4c2'
-        }
+        })
+    });
+
+    /**
+     * Structured runtime game state.
+     */
+    const gameState = {
+        currentLevel: GAME_CONFIG.initialLevel,
+        score: GAME_CONFIG.initialScore,
+        lives: GAME_CONFIG.maxLives,
+        remainingTime: GAME_CONFIG.initialTimerSeconds,
+        gameStatus: GAME_STATUS.READY,
+        isPaused: false,
+        isGameOver: false,
+        isVictory: false,
+        targetsCompleted: 0,
+        totalTargets: GAME_CONFIG.initialTargets
     };
 
-    const gameState = {
-        currentLevel: 1,
-        score: 0,
-        timerText: '00:00',
-        status: 'ready',
+    /**
+     * Internal rendering and animation loop state (separate from gameplay state).
+     */
+    const renderState = {
         showGrid: true,
         glowPhase: 0,
         lastFrameTime: 0,
         animationFrameId: null,
-        isLoopRunning: false
+        isLoopRunning: false,
+        eventsBound: false
     };
 
+    /**
+     * Cached DOM references.
+     */
     const dom = {
         canvas: null,
         ctx: null,
@@ -58,8 +95,258 @@
         btnGrid: null
     };
 
+    /* ======================================================================
+       UTILITY & VALIDATION HELPERS
+       ====================================================================== */
+
     /**
-     * Caches DOM references and initializes the 2D Canvas rendering context safely.
+     * Formats seconds into MM:SS for HUD and Canvas telemetry.
+     * @param {number} totalSeconds
+     * @returns {string}
+     */
+    function formatTime(totalSeconds) {
+        const clamped = Math.max(0, Math.ceil(totalSeconds));
+        const minutes = Math.floor(clamped / 60);
+        const seconds = clamped % 60;
+        return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+    }
+
+    /**
+     * Checks whether a level number is within valid configured bounds [1..totalLevels].
+     * @param {number} level
+     * @returns {boolean}
+     */
+    function isValidLevel(level) {
+        return (
+            typeof level === 'number' &&
+            Number.isInteger(level) &&
+            level >= GAME_CONFIG.initialLevel &&
+            level <= GAME_CONFIG.totalLevels
+        );
+    }
+
+    /**
+     * Validates and applies a level number if valid.
+     * @param {number} level
+     * @returns {boolean}
+     */
+    function setLevel(level) {
+        if (!isValidLevel(level)) {
+            return false;
+        }
+
+        gameState.currentLevel = level;
+        syncHud();
+        return true;
+    }
+
+    /**
+     * Restores all gameState fields to their configured initial values.
+     */
+    function applyInitialGameState() {
+        gameState.currentLevel = GAME_CONFIG.initialLevel;
+        gameState.score = GAME_CONFIG.initialScore;
+        gameState.lives = GAME_CONFIG.maxLives;
+        gameState.remainingTime = GAME_CONFIG.initialTimerSeconds;
+        gameState.gameStatus = GAME_STATUS.READY;
+        gameState.isPaused = false;
+        gameState.isGameOver = false;
+        gameState.isVictory = false;
+        gameState.targetsCompleted = 0;
+        gameState.totalTargets = GAME_CONFIG.initialTargets;
+    }
+
+    /* ======================================================================
+       DOM & HUD INTEGRATION
+       ====================================================================== */
+
+    /**
+     * Caches HUD and control panel DOM elements.
+     */
+    function cacheInterfaceElements() {
+        dom.hudLevel = document.getElementById('hud-level');
+        dom.hudScore = document.getElementById('hud-score');
+        dom.hudTimer = document.getElementById('hud-timer');
+        dom.statusBadge = document.getElementById('status-badge');
+        dom.statusMessage = document.getElementById('game-status');
+        dom.btnStandby = document.getElementById('btn-standby');
+        dom.btnGrid = document.getElementById('btn-grid');
+    }
+
+    /**
+     * Updates the status console readout text.
+     * @param {string} message
+     */
+    function setStatusMessage(message) {
+        if (dom.statusMessage) {
+            dom.statusMessage.textContent = message;
+        }
+    }
+
+    /**
+     * Synchronizes DOM HUD elements (level, score, timer, status badge) with gameState.
+     */
+    function syncHud() {
+        if (dom.hudLevel) {
+            dom.hudLevel.textContent = String(gameState.currentLevel);
+        }
+        if (dom.hudScore) {
+            dom.hudScore.textContent = String(gameState.score);
+        }
+        if (dom.hudTimer) {
+            dom.hudTimer.textContent = formatTime(gameState.remainingTime);
+        }
+        if (dom.statusBadge) {
+            dom.statusBadge.textContent = gameState.gameStatus.replace(/_/g, ' ');
+        }
+    }
+
+    /* ======================================================================
+       STATE MANAGEMENT FUNCTIONS
+       ====================================================================== */
+
+    /**
+     * Returns a defensive snapshot of the current runtime game state.
+     * @returns {Object}
+     */
+    function getCurrentGameState() {
+        return { ...gameState };
+    }
+
+    /**
+     * Transitions the game from READY (or LEVEL_COMPLETED) into PLAYING.
+     * Prevents starting an already running, finished, or invalid state.
+     * @returns {boolean} True if started successfully.
+     */
+    function startGame() {
+        if (gameState.gameStatus === GAME_STATUS.PLAYING) {
+            return false;
+        }
+
+        if (gameState.isGameOver || gameState.isVictory) {
+            return false;
+        }
+
+        if (
+            gameState.gameStatus !== GAME_STATUS.READY &&
+            gameState.gameStatus !== GAME_STATUS.LEVEL_COMPLETED
+        ) {
+            return false;
+        }
+
+        if (!isValidLevel(gameState.currentLevel)) {
+            gameState.currentLevel = GAME_CONFIG.initialLevel;
+        }
+
+        gameState.gameStatus = GAME_STATUS.PLAYING;
+        gameState.isPaused = false;
+        gameState.isGameOver = false;
+        gameState.isVictory = false;
+
+        syncHud();
+        setStatusMessage(
+            `Chamber active: Level ${gameState.currentLevel} of ${GAME_CONFIG.totalLevels} | Lives ${gameState.lives}/${GAME_CONFIG.maxLives}.`
+        );
+        return true;
+    }
+
+    /**
+     * Pauses an active PLAYING session.
+     * @returns {boolean} True if paused successfully.
+     */
+    function pauseGame() {
+        if (gameState.gameStatus !== GAME_STATUS.PLAYING || gameState.isPaused) {
+            return false;
+        }
+
+        gameState.gameStatus = GAME_STATUS.PAUSED;
+        gameState.isPaused = true;
+
+        syncHud();
+        setStatusMessage(`Session paused on Level ${gameState.currentLevel}.`);
+        return true;
+    }
+
+    /**
+     * Resumes a PAUSED session back into PLAYING.
+     * @returns {boolean} True if resumed successfully.
+     */
+    function resumeGame() {
+        if (
+            gameState.gameStatus !== GAME_STATUS.PAUSED ||
+            !gameState.isPaused ||
+            gameState.isGameOver ||
+            gameState.isVictory
+        ) {
+            return false;
+        }
+
+        gameState.gameStatus = GAME_STATUS.PLAYING;
+        gameState.isPaused = false;
+
+        syncHud();
+        setStatusMessage(`Session resumed on Level ${gameState.currentLevel}.`);
+        return true;
+    }
+
+    /**
+     * Resets all runtime game state back to initial configuration values.
+     */
+    function resetGame() {
+        applyInitialGameState();
+        syncHud();
+        setStatusMessage(
+            `Vacuum chamber stabilized. Astrolabe baseline initialized for Level ${gameState.currentLevel}.`
+        );
+        render();
+    }
+
+    /**
+     * Adjusts the score safely, ensuring it never drops below zero.
+     * @param {number} points
+     * @returns {number} Updated score.
+     */
+    function updateScore(points) {
+        if (typeof points !== 'number' || !Number.isFinite(points)) {
+            return gameState.score;
+        }
+
+        gameState.score = Math.max(0, Math.round(gameState.score + points));
+        syncHud();
+        return gameState.score;
+    }
+
+    /**
+     * Adjusts player lives safely, clamping to [0..maxLives] and keeping GAME_OVER consistent.
+     * @param {number} amount
+     * @returns {number} Updated lives count.
+     */
+    function updateLives(amount) {
+        if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+            return gameState.lives;
+        }
+
+        const nextLives = Math.trunc(gameState.lives + amount);
+        gameState.lives = Math.max(0, Math.min(GAME_CONFIG.maxLives, nextLives));
+
+        if (gameState.lives === 0) {
+            gameState.gameStatus = GAME_STATUS.GAME_OVER;
+            gameState.isPaused = false;
+            gameState.isGameOver = true;
+            gameState.isVictory = false;
+            setStatusMessage('Optical filament integrity depleted. Game Over.');
+        }
+
+        syncHud();
+        return gameState.lives;
+    }
+
+    /* ======================================================================
+       CANVAS INITIALIZATION & RESPONSIVE DISPLAY
+       ====================================================================== */
+
+    /**
+     * Caches the HTML5 Canvas element and initializes its 2D rendering context safely.
      * @returns {boolean} True when canvas and 2D context are available.
      */
     function initializeCanvas() {
@@ -82,19 +369,6 @@
 
         resizeCanvasDisplay();
         return true;
-    }
-
-    /**
-     * Caches HUD and control panel DOM elements.
-     */
-    function cacheInterfaceElements() {
-        dom.hudLevel = document.getElementById('hud-level');
-        dom.hudScore = document.getElementById('hud-score');
-        dom.hudTimer = document.getElementById('hud-timer');
-        dom.statusBadge = document.getElementById('status-badge');
-        dom.statusMessage = document.getElementById('game-status');
-        dom.btnStandby = document.getElementById('btn-standby');
-        dom.btnGrid = document.getElementById('btn-grid');
     }
 
     /**
@@ -124,49 +398,26 @@
     }
 
     /**
-     * Synchronizes DOM HUD metrics and status badge with gameState.
-     */
-    function syncHud() {
-        if (dom.hudLevel) {
-            dom.hudLevel.textContent = String(gameState.currentLevel);
-        }
-        if (dom.hudScore) {
-            dom.hudScore.textContent = String(gameState.score);
-        }
-        if (dom.hudTimer) {
-            dom.hudTimer.textContent = gameState.timerText;
-        }
-        if (dom.statusBadge) {
-            dom.statusBadge.textContent = gameState.status.toUpperCase();
-        }
-    }
-
-    /**
-     * Updates the status console readout text.
-     * @param {string} message
-     */
-    function setStatusMessage(message) {
-        if (dom.statusMessage) {
-            dom.statusMessage.textContent = message;
-        }
-    }
-
-    /**
-     * Attaches UI button and browser resize event listeners.
+     * Attaches UI button and browser resize event listeners once.
      */
     function bindEvents() {
+        if (renderState.eventsBound) {
+            return;
+        }
+
         if (dom.btnStandby) {
             dom.btnStandby.addEventListener('click', () => {
+                const stateSnapshot = getCurrentGameState();
                 setStatusMessage(
-                    `Readiness confirmed: Level ${gameState.currentLevel} baseline active, Score ${gameState.score}, Status ${gameState.status.toUpperCase()}.`
+                    `Readiness confirmed: Level ${stateSnapshot.currentLevel}/${GAME_CONFIG.totalLevels}, Score ${stateSnapshot.score}, Lives ${stateSnapshot.lives}/${GAME_CONFIG.maxLives}, Status ${stateSnapshot.gameStatus}.`
                 );
             });
         }
 
         if (dom.btnGrid) {
             dom.btnGrid.addEventListener('click', () => {
-                gameState.showGrid = !gameState.showGrid;
-                const gridState = gameState.showGrid ? 'enabled' : 'hidden';
+                renderState.showGrid = !renderState.showGrid;
+                const gridState = renderState.showGrid ? 'enabled' : 'hidden';
                 setStatusMessage(`Laboratory coordinate grid ${gridState}.`);
             });
         }
@@ -175,7 +426,13 @@
             resizeCanvasDisplay();
             render();
         });
+
+        renderState.eventsBound = true;
     }
+
+    /* ======================================================================
+       CANVAS RENDERING SYSTEM
+       ====================================================================== */
 
     /**
      * Clears the entire logical canvas surface before drawing the next frame.
@@ -204,7 +461,6 @@
 
         ctx.save();
 
-        // Primary radial laboratory chamber depth
         const chamberGradient = ctx.createRadialGradient(
             centerX,
             centerY,
@@ -221,14 +477,27 @@
         ctx.fillStyle = chamberGradient;
         ctx.fillRect(0, 0, width, height);
 
-        // Subtle off-center cyan and tungsten ambient illumination pools
-        const cyanGlow = ctx.createRadialGradient(width * 0.22, height * 0.2, 10, width * 0.22, height * 0.2, 320);
+        const cyanGlow = ctx.createRadialGradient(
+            width * 0.22,
+            height * 0.2,
+            10,
+            width * 0.22,
+            height * 0.2,
+            320
+        );
         cyanGlow.addColorStop(0, 'rgba(56, 232, 255, 0.05)');
         cyanGlow.addColorStop(1, 'rgba(56, 232, 255, 0)');
         ctx.fillStyle = cyanGlow;
         ctx.fillRect(0, 0, width, height);
 
-        const tungstenAmbient = ctx.createRadialGradient(width * 0.78, height * 0.8, 10, width * 0.78, height * 0.8, 340);
+        const tungstenAmbient = ctx.createRadialGradient(
+            width * 0.78,
+            height * 0.8,
+            10,
+            width * 0.78,
+            height * 0.8,
+            340
+        );
         tungstenAmbient.addColorStop(0, 'rgba(255, 190, 77, 0.045)');
         tungstenAmbient.addColorStop(1, 'rgba(255, 190, 77, 0)');
         ctx.fillStyle = tungstenAmbient;
@@ -241,7 +510,7 @@
      * Draws scientific coordinate grid lines and optical center axes.
      */
     function drawGrid() {
-        if (!dom.ctx || !gameState.showGrid) {
+        if (!dom.ctx || !renderState.showGrid) {
             return;
         }
 
@@ -255,7 +524,6 @@
 
         ctx.save();
 
-        // Minor scientific grid
         ctx.strokeStyle = GAME_CONFIG.colors.minorGridLine;
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -269,7 +537,6 @@
         }
         ctx.stroke();
 
-        // Major sector grid
         ctx.strokeStyle = GAME_CONFIG.colors.majorGridLine;
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -283,7 +550,6 @@
         }
         ctx.stroke();
 
-        // Dashed optical reference axes through chamber center
         ctx.strokeStyle = GAME_CONFIG.colors.axisLine;
         ctx.setLineDash([7, 7]);
         ctx.beginPath();
@@ -312,12 +578,10 @@
 
         ctx.save();
 
-        // Outer laboratory frame border
         ctx.strokeStyle = 'rgba(56, 232, 255, 0.14)';
         ctx.lineWidth = 1;
         ctx.strokeRect(margin, margin, width - margin * 2, height - margin * 2);
 
-        // Corner calibration brackets in cyan and tungsten gold
         const corners = [
             [margin, margin, 1, 1, GAME_CONFIG.colors.cyanSoft],
             [width - margin, margin, -1, 1, GAME_CONFIG.colors.tungstenDim],
@@ -335,7 +599,6 @@
             ctx.stroke();
         }
 
-        // Top and bottom scale tick markings along X-axis
         ctx.font = '600 10px "Cascadia Code", "Consolas", monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(137, 164, 194, 0.55)';
@@ -353,7 +616,6 @@
             ctx.fillText(String(x).padStart(4, '0'), x, height - margin - 11);
         }
 
-        // Left and right scale tick markings along Y-axis
         ctx.textAlign = 'left';
         for (let y = GAME_CONFIG.majorGridStep; y < height - 40; y += GAME_CONFIG.majorGridStep) {
             ctx.beginPath();
@@ -384,7 +646,6 @@
 
         ctx.save();
 
-        // Soft tungsten ambient aura behind instrument center
         const aura = ctx.createRadialGradient(centerX, centerY, 14, centerX, centerY, 225);
         aura.addColorStop(0, `rgba(255, 190, 77, ${0.14 + glowIntensity * 0.08})`);
         aura.addColorStop(0.52, 'rgba(56, 232, 255, 0.06)');
@@ -394,14 +655,12 @@
         ctx.arc(centerX, centerY, 225, 0, Math.PI * 2);
         ctx.fill();
 
-        // Static outer vacuum housing ring
         ctx.strokeStyle = GAME_CONFIG.colors.cyanDim;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(centerX, centerY, 192, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Static dashed calibration ring
         ctx.save();
         ctx.strokeStyle = GAME_CONFIG.colors.cyanSoft;
         ctx.lineWidth = 1.5;
@@ -411,7 +670,6 @@
         ctx.stroke();
         ctx.restore();
 
-        // Static tungsten filament placeholder ring
         ctx.save();
         ctx.strokeStyle = GAME_CONFIG.colors.tungstenGold;
         ctx.lineWidth = 2.5;
@@ -422,14 +680,12 @@
         ctx.stroke();
         ctx.restore();
 
-        // Inner static reticle ring
         ctx.strokeStyle = 'rgba(237, 246, 255, 0.32)';
         ctx.lineWidth = 1.25;
         ctx.beginPath();
         ctx.arc(centerX, centerY, 60, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Static cardinal and intercardinal tick marks on outer bezel
         ctx.strokeStyle = GAME_CONFIG.colors.cyan;
         ctx.lineWidth = 2;
         for (let i = 0; i < 12; i += 1) {
@@ -442,7 +698,6 @@
             ctx.stroke();
         }
 
-        // Center tungsten filament core node
         ctx.save();
         ctx.fillStyle = GAME_CONFIG.colors.tungstenCore;
         ctx.shadowColor = GAME_CONFIG.colors.tungstenGold;
@@ -452,7 +707,6 @@
         ctx.fill();
         ctx.restore();
 
-        // Instrument standby label
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.font = '600 12px "Cascadia Code", "Consolas", monospace';
         ctx.textAlign = 'center';
@@ -462,7 +716,7 @@
     }
 
     /**
-     * Draws on-canvas telemetry aligned with the laboratory coordinate frame.
+     * Draws on-canvas telemetry synchronized with gameState.
      */
     function drawCanvasTelemetry() {
         if (!dom.ctx) {
@@ -478,14 +732,21 @@
 
         ctx.textAlign = 'left';
         ctx.fillStyle = GAME_CONFIG.colors.cyan;
-        ctx.fillText(`LEVEL: ${gameState.currentLevel}`, 40, 48);
+        ctx.fillText(`LEVEL: ${gameState.currentLevel}/${GAME_CONFIG.totalLevels}`, 40, 48);
 
         ctx.fillStyle = GAME_CONFIG.colors.tungstenGold;
         ctx.fillText(`SCORE: ${gameState.score}`, 40, 70);
 
+        ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+        ctx.fillText(`LIVES: ${gameState.lives}/${GAME_CONFIG.maxLives}`, 40, 92);
+
         ctx.textAlign = 'right';
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
-        ctx.fillText(`STATUS: ${gameState.status.toUpperCase()}`, width - 40, 48);
+        ctx.fillText(`STATUS: ${gameState.gameStatus}`, width - 40, 48);
+        ctx.fillStyle = GAME_CONFIG.colors.cyan;
+        ctx.fillText(`TIMER: ${formatTime(gameState.remainingTime)}`, width - 40, 70);
+
+        ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(
             `${GAME_CONFIG.gameId} // ${GAME_CONFIG.logicalWidth}x${GAME_CONFIG.logicalHeight}`,
             width - 40,
@@ -503,7 +764,7 @@
             return;
         }
 
-        const glowIntensity = 0.5 + 0.5 * Math.sin(gameState.glowPhase);
+        const glowIntensity = 0.5 + 0.5 * Math.sin(renderState.glowPhase);
 
         clearCanvas();
         drawBackground();
@@ -513,47 +774,80 @@
         drawCanvasTelemetry();
     }
 
+    /* ======================================================================
+       ANIMATION LOOP & LIFECYCLE
+       ====================================================================== */
+
+    /**
+     * Advances active session timer when PLAYING and updates ambient glow phase.
+     * @param {number} deltaSeconds
+     */
+    function updateFrameState(deltaSeconds) {
+        renderState.glowPhase += deltaSeconds * 2;
+
+        if (gameState.gameStatus === GAME_STATUS.PLAYING && !gameState.isPaused) {
+            const previousDisplay = formatTime(gameState.remainingTime);
+            gameState.remainingTime = Math.max(0, gameState.remainingTime - deltaSeconds);
+
+            if (gameState.remainingTime === 0) {
+                gameState.gameStatus = GAME_STATUS.GAME_OVER;
+                gameState.isPaused = false;
+                gameState.isGameOver = true;
+                gameState.isVictory = false;
+                setStatusMessage('Dawn arrived before triangulation completed. Game Over.');
+                syncHud();
+                return;
+            }
+
+            if (formatTime(gameState.remainingTime) !== previousDisplay) {
+                syncHud();
+            }
+        }
+    }
+
     /**
      * Single-instance animation frame callback driven by requestAnimationFrame.
      * @param {number} timestamp
      */
     function animate(timestamp) {
-        if (!gameState.isLoopRunning) {
+        if (!renderState.isLoopRunning) {
             return;
         }
 
-        if (!gameState.lastFrameTime) {
-            gameState.lastFrameTime = timestamp;
+        if (!renderState.lastFrameTime) {
+            renderState.lastFrameTime = timestamp;
         }
 
-        const deltaSeconds = Math.min((timestamp - gameState.lastFrameTime) / 1000, 0.1);
-        gameState.lastFrameTime = timestamp;
-        gameState.glowPhase += deltaSeconds * 2;
+        const deltaSeconds = Math.min((timestamp - renderState.lastFrameTime) / 1000, 0.1);
+        renderState.lastFrameTime = timestamp;
 
+        updateFrameState(deltaSeconds);
         render();
-        gameState.animationFrameId = window.requestAnimationFrame(animate);
+        renderState.animationFrameId = window.requestAnimationFrame(animate);
     }
 
     /**
      * Starts the animation loop while preventing duplicate concurrent loops.
      */
     function startAnimationLoop() {
-        if (gameState.isLoopRunning || gameState.animationFrameId !== null) {
+        if (renderState.isLoopRunning || renderState.animationFrameId !== null) {
             return;
         }
 
-        gameState.isLoopRunning = true;
-        gameState.lastFrameTime = 0;
-        gameState.animationFrameId = window.requestAnimationFrame(animate);
+        renderState.isLoopRunning = true;
+        renderState.lastFrameTime = 0;
+        renderState.animationFrameId = window.requestAnimationFrame(animate);
     }
 
     /**
-     * Initializes the Filament Astrolabe Phase 4 canvas and interface.
+     * Initializes configuration, runtime game state, canvas, HUD, and loop.
      */
-    function initGame() {
+    function initializeGame() {
         cacheInterfaceElements();
+        applyInitialGameState();
 
         if (!initializeCanvas()) {
+            syncHud();
             setStatusMessage('Canvas initialization failed: HTML5 2D rendering context unavailable.');
             return;
         }
@@ -565,8 +859,8 @@
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', initGame);
+        document.addEventListener('DOMContentLoaded', initializeGame);
     } else {
-        initGame();
+        initializeGame();
     }
 })();
