@@ -14,6 +14,16 @@
     });
 
     /**
+     * Supported mission objective lifecycle states.
+     */
+    const OBJECTIVE_STATUS = Object.freeze({
+        LOCKED: 'LOCKED',
+        ACTIVE: 'ACTIVE',
+        COMPLETED: 'COMPLETED',
+        FAILED: 'FAILED'
+    });
+
+    /**
      * Centralized immutable game configuration (Game ID: G1351).
      * Kept strictly separate from mutable runtime gameState.
      */
@@ -34,6 +44,8 @@
         alignmentToleranceRad: (5 * Math.PI) / 180,
         triangulationTolerancePx: 38,
         triangulationWarnPx: 75,
+        targetDetectionTolerancePx: 38,
+        targetDetectionBonus: 250,
         logicalWidth: 1200,
         logicalHeight: 700,
         minorGridStep: 40,
@@ -170,6 +182,34 @@
         Object.freeze({ id: 'S-02', name: 'VEGA', ringIndex: 1, offsetXRatio: 1.15, offsetYRatio: -0.58 }),
         Object.freeze({ id: 'S-03', name: 'RIGEL', ringIndex: 2, offsetXRatio: 1.05, offsetYRatio: 0.78 })
     ]);
+
+    /**
+     * Expandable per-level mission objective templates.
+     */
+    const LEVEL_OBJECTIVE_PRESETS = Object.freeze({
+        1: Object.freeze([
+            Object.freeze({
+                id: 'identify_target',
+                type: 'TARGET_DETECTION',
+                title: 'Identify Celestial Target',
+                description: 'Align altitude rings & converge star bearings',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            })
+        ])
+    });
+
+    /**
+     * Structured mission objective runtime state (decoupled from rendering).
+     */
+    const missionState = {
+        objectives: [],
+        activeObjectiveIndex: 0,
+        completedCount: 0,
+        totalCount: 0,
+        targetDetected: false,
+        detectedPosition: null,
+        scanPhase: 0
+    };
 
     /**
      * Star-bearing triangulation state (decoupled from gameState and rendering).
@@ -560,6 +600,7 @@
         gameState.targetsCompleted = 0;
         gameState.totalTargets = astrolabeModel.rings.length;
         resetAstrolabeModel();
+        initializeObjectives(gameState.currentLevel);
     }
 
     /* ======================================================================
@@ -726,10 +767,11 @@
         gameState.targetsCompleted = 0;
 
         resetAstrolabeModel();
+        initializeObjectives(gameState.currentLevel);
         resetInputState();
         syncHud();
         setStatusMessage(
-            `Level ${gameState.currentLevel} reset. Ring ${astrolabeModel.selectedRingIndex + 1}/${astrolabeModel.rings.length} (${astrolabeModel.rings[astrolabeModel.selectedRingIndex].label}) selected.`
+            `Level ${gameState.currentLevel} reset. Objective active: ${missionState.objectives[0] ? missionState.objectives[0].title : 'Identify Celestial Target'}.`
         );
         render();
     }
@@ -767,6 +809,7 @@
             gameState.isPaused = false;
             gameState.isGameOver = true;
             gameState.isVictory = false;
+            updateObjectives();
             setStatusMessage('Optical filament integrity depleted. Game Over.');
         }
 
@@ -1145,6 +1188,157 @@
     }
 
     /* ======================================================================
+       TARGET DETECTION & MISSION OBJECTIVES SYSTEM
+       ====================================================================== */
+
+    /**
+     * Initializes mission objectives for the specified level from expandable presets.
+     * @param {number} level
+     */
+    function initializeObjectives(level) {
+        const presetList =
+            LEVEL_OBJECTIVE_PRESETS[level] || LEVEL_OBJECTIVE_PRESETS[GAME_CONFIG.initialLevel];
+
+        missionState.objectives = presetList.map((item) => ({
+            id: item.id,
+            type: item.type,
+            title: item.title,
+            description: item.description,
+            status: item.initialStatus || OBJECTIVE_STATUS.ACTIVE
+        }));
+        missionState.activeObjectiveIndex = 0;
+        missionState.completedCount = 0;
+        missionState.totalCount = missionState.objectives.length;
+        missionState.targetDetected = false;
+        missionState.detectedPosition = null;
+        missionState.scanPhase = 0;
+
+        gameState.targetsCompleted = 0;
+        gameState.totalTargets = missionState.totalCount;
+    }
+
+    /**
+     * Evaluates whether target detection conditions (ring alignment, triangulation,
+     * valid finite coordinates, and detection tolerance) are all satisfied.
+     * Prevents invalid positions and repeated detections after target lock.
+     * @returns {boolean} True if target is detected (now or already locked).
+     */
+    function detectTarget() {
+        if (missionState.targetDetected) {
+            return true;
+        }
+
+        if (
+            gameState.isPaused ||
+            gameState.gameStatus === GAME_STATUS.PAUSED ||
+            gameState.isGameOver ||
+            gameState.isVictory
+        ) {
+            return false;
+        }
+
+        const target = triangulationState.targetPoint;
+        const centroid = triangulationState.convergenceCentroid;
+        const rings = astrolabeModel.rings;
+        const rays = triangulationState.rays;
+
+        if (
+            !target ||
+            !centroid ||
+            !Number.isFinite(target.x) ||
+            !Number.isFinite(target.y) ||
+            !Number.isFinite(centroid.x) ||
+            !Number.isFinite(centroid.y) ||
+            !Array.isArray(rings) ||
+            rings.length === 0 ||
+            !Array.isArray(rays) ||
+            rays.length === 0
+        ) {
+            return false;
+        }
+
+        if (
+            astrolabeModel.alignedCount !== rings.length ||
+            !triangulationState.isTriangulated ||
+            triangulationState.establishedCount !== rays.length
+        ) {
+            return false;
+        }
+
+        const distToTarget = Math.hypot(centroid.x - target.x, centroid.y - target.y);
+        if (!Number.isFinite(distToTarget) || distToTarget > GAME_CONFIG.targetDetectionTolerancePx) {
+            return false;
+        }
+
+        missionState.targetDetected = true;
+        missionState.detectedPosition = { x: target.x, y: target.y };
+        updateObjectives();
+        updateScore(GAME_CONFIG.targetDetectionBonus);
+        setStatusMessage(
+            `MISSION OBJECTIVE COMPLETED — Celestial target identified (+${GAME_CONFIG.targetDetectionBonus} pts)!`
+        );
+        return true;
+    }
+
+    /**
+     * Updates mission objective states (LOCKED, ACTIVE, COMPLETED, FAILED) and progress counts.
+     */
+    function updateObjectives() {
+        const objectives = missionState.objectives;
+        if (!Array.isArray(objectives) || objectives.length === 0) {
+            return;
+        }
+
+        let completedCount = 0;
+        let nextActiveIndex = -1;
+
+        for (let i = 0; i < objectives.length; i += 1) {
+            const obj = objectives[i];
+
+            if (
+                gameState.isGameOver &&
+                (obj.status === OBJECTIVE_STATUS.ACTIVE || obj.status === OBJECTIVE_STATUS.LOCKED)
+            ) {
+                obj.status = OBJECTIVE_STATUS.FAILED;
+                continue;
+            }
+
+            if (
+                obj.type === 'TARGET_DETECTION' &&
+                missionState.targetDetected &&
+                obj.status === OBJECTIVE_STATUS.ACTIVE
+            ) {
+                obj.status = OBJECTIVE_STATUS.COMPLETED;
+            }
+
+            if (obj.status === OBJECTIVE_STATUS.COMPLETED) {
+                completedCount += 1;
+            } else if (obj.status === OBJECTIVE_STATUS.ACTIVE && nextActiveIndex === -1) {
+                nextActiveIndex = i;
+            }
+        }
+
+        // Unlock the next LOCKED objective if no ACTIVE objective remains and not game over
+        if (!gameState.isGameOver && nextActiveIndex === -1) {
+            for (let i = 0; i < objectives.length; i += 1) {
+                if (objectives[i].status === OBJECTIVE_STATUS.LOCKED) {
+                    objectives[i].status = OBJECTIVE_STATUS.ACTIVE;
+                    nextActiveIndex = i;
+                    break;
+                }
+            }
+        }
+
+        missionState.completedCount = completedCount;
+        missionState.totalCount = objectives.length;
+        missionState.activeObjectiveIndex =
+            nextActiveIndex !== -1 ? nextActiveIndex : Math.max(0, objectives.length - 1);
+
+        gameState.targetsCompleted = completedCount;
+        gameState.totalTargets = objectives.length;
+    }
+
+    /* ======================================================================
        RING SELECTION & INPUT MANAGEMENT (KEYBOARD & MOUSE)
        ====================================================================== */
 
@@ -1203,6 +1397,7 @@
         ring.angle = normalizeAngle(ring.angle + deltaAngle);
         checkAllRingsAligned();
         checkTriangulation();
+        detectTarget();
         return true;
     }
 
@@ -2762,18 +2957,16 @@
                 ctx.arc(0, 0, 4, 0, TWO_PI);
                 ctx.fill();
             } else {
-                // Subtle discoverable locus marker before full triangulation
-                ctx.strokeStyle = `rgba(56, 232, 255, ${0.28 + glowIntensity * 0.14})`;
-                ctx.lineWidth = 1.2;
-                ctx.setLineDash([3, 4]);
+                // Keep undiscovered target location subtle so player relies on bearing triangulation
+                ctx.strokeStyle = `rgba(56, 232, 255, ${0.14 + glowIntensity * 0.06})`;
+                ctx.lineWidth = 1;
                 ctx.beginPath();
-                ctx.arc(0, 0, 11, 0, TWO_PI);
+                ctx.arc(0, 0, 5, 0, TWO_PI);
                 ctx.stroke();
-                ctx.setLineDash([]);
 
-                ctx.fillStyle = 'rgba(255, 190, 77, 0.55)';
+                ctx.fillStyle = 'rgba(255, 190, 77, 0.25)';
                 ctx.beginPath();
-                ctx.arc(0, 0, 2.2, 0, TWO_PI);
+                ctx.arc(0, 0, 1.5, 0, TWO_PI);
                 ctx.fill();
             }
 
@@ -2968,6 +3161,168 @@
     }
 
     /**
+     * Renders scanning pulses while approaching convergence and success beacon upon target detection.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} glowIntensity
+     */
+    function drawTargetDetectionEffects(ctx, glowIntensity) {
+        if (!ctx) {
+            return;
+        }
+
+        const centroid = triangulationState.convergenceCentroid;
+        const detectedPos = missionState.detectedPosition;
+
+        ctx.save();
+
+        // Active scanning sweep centered on converging player bearings (without spoiling target)
+        if (
+            !missionState.targetDetected &&
+            centroid &&
+            Number.isFinite(centroid.x) &&
+            Number.isFinite(centroid.y) &&
+            (triangulationState.isConverging || triangulationState.establishedCount >= 2)
+        ) {
+            const scanWave = (missionState.scanPhase % 1 + 1) % 1;
+            const pulseRadius = 10 + scanWave * 28;
+            const pulseAlpha = (1 - scanWave) * 0.55;
+
+            ctx.strokeStyle = `rgba(56, 232, 255, ${pulseAlpha})`;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(centroid.x, centroid.y, pulseRadius, 0, TWO_PI);
+            ctx.stroke();
+
+            // Rotating dual scanner arcs around convergence zone
+            const sweepAngle = missionState.scanPhase * TWO_PI;
+            ctx.strokeStyle = GAME_CONFIG.colors.tungstenGold;
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(centroid.x, centroid.y, 20, sweepAngle, sweepAngle + 0.9);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(centroid.x, centroid.y, 20, sweepAngle + Math.PI, sweepAngle + Math.PI + 0.9);
+            ctx.stroke();
+        }
+
+        // Clear target identification success effect when detected
+        if (
+            missionState.targetDetected &&
+            detectedPos &&
+            Number.isFinite(detectedPos.x) &&
+            Number.isFinite(detectedPos.y)
+        ) {
+            ctx.save();
+            ctx.translate(detectedPos.x, detectedPos.y);
+
+            const beaconGlow = ctx.createRadialGradient(0, 0, 2, 0, 0, 34);
+            beaconGlow.addColorStop(0, `rgba(61, 255, 158, ${0.42 + glowIntensity * 0.2})`);
+            beaconGlow.addColorStop(0.55, 'rgba(255, 190, 77, 0.16)');
+            beaconGlow.addColorStop(1, 'rgba(2, 5, 11, 0)');
+
+            ctx.fillStyle = beaconGlow;
+            ctx.beginPath();
+            ctx.arc(0, 0, 34, 0, TWO_PI);
+            ctx.fill();
+
+            ctx.strokeStyle = GAME_CONFIG.colors.alignedGreen;
+            ctx.lineWidth = 2;
+            ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowBlur = 12 + glowIntensity * 6;
+            ctx.beginPath();
+            ctx.arc(0, 0, 22 + glowIntensity * 3, 0, TWO_PI);
+            ctx.stroke();
+            ctx.shadowBlur = 0;
+
+            ctx.font = '700 10px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.alignedGreen;
+            ctx.fillText('TARGET IDENTIFIED', 0, -28);
+
+            ctx.restore();
+        }
+
+        ctx.restore();
+    }
+
+    /**
+     * Renders the mission objective HUD panel at bottom-left without overlapping existing HUD.
+     * @param {CanvasRenderingContext2D} ctx
+     */
+    function drawObjectives(ctx) {
+        if (!ctx || !Array.isArray(missionState.objectives) || missionState.objectives.length === 0) {
+            return;
+        }
+
+        const activeObj =
+            missionState.objectives[missionState.activeObjectiveIndex] || missionState.objectives[0];
+        const status = activeObj.status;
+        const boxX = 36;
+        const boxY = 556;
+        const boxW = 282;
+        const boxH = 80;
+
+        const statusColor =
+            status === OBJECTIVE_STATUS.COMPLETED
+                ? GAME_CONFIG.colors.alignedGreen
+                : status === OBJECTIVE_STATUS.FAILED
+                    ? GAME_CONFIG.colors.warnRed
+                    : status === OBJECTIVE_STATUS.ACTIVE
+                        ? GAME_CONFIG.colors.cyan
+                        : GAME_CONFIG.colors.textMuted;
+
+        ctx.save();
+
+        // Recessed mission HUD backing card
+        ctx.fillStyle = 'rgba(5, 12, 24, 0.78)';
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.strokeStyle = status === OBJECTIVE_STATUS.COMPLETED
+            ? 'rgba(61, 255, 158, 0.45)'
+            : 'rgba(56, 232, 255, 0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+        // Left status accent stripe
+        ctx.fillStyle = statusColor;
+        ctx.fillRect(boxX, boxY, 3, boxH);
+
+        ctx.font = '700 11px "Cascadia Code", "Consolas", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = GAME_CONFIG.colors.tungstenGold;
+        ctx.fillText(
+            `MISSION OBJECTIVE [${missionState.completedCount}/${missionState.totalCount}]`,
+            boxX + 12,
+            boxY + 20
+        );
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = statusColor;
+        ctx.fillText(status, boxX + boxW - 10, boxY + 20);
+
+        ctx.textAlign = 'left';
+        ctx.font = '600 12px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = GAME_CONFIG.colors.textPrimary;
+        ctx.fillText(activeObj.title, boxX + 12, boxY + 44);
+
+        ctx.font = '500 10.5px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = status === OBJECTIVE_STATUS.COMPLETED
+            ? GAME_CONFIG.colors.alignedGreen
+            : GAME_CONFIG.colors.textMuted;
+
+        const subText =
+            status === OBJECTIVE_STATUS.COMPLETED
+                ? 'Target identified & coordinates locked'
+                : status === OBJECTIVE_STATUS.FAILED
+                    ? 'Objective failed — press R to retry'
+                    : triangulationState.isConverging
+                        ? 'Scanning convergence zone...'
+                        : activeObj.description;
+        ctx.fillText(subText, boxX + 12, boxY + 64);
+
+        ctx.restore();
+    }
+
+    /**
      * Master astrolabe drawing function composing outer frame, rings, markers, and central star.
      * @param {CanvasRenderingContext2D} ctx
      * @param {number} width
@@ -3003,8 +3358,18 @@
             glowIntensity
         );
         drawTriangulationFeedback(ctx, glowIntensity);
+        drawTargetDetectionEffects(ctx, glowIntensity);
 
-        if (triangulationState.isTriangulated) {
+        if (missionState.targetDetected) {
+            ctx.save();
+            ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowBlur = 12;
+            ctx.fillText('OBJECTIVE COMPLETE // TARGET IDENTIFIED', centerX, centerY - outerRadius - 22);
+            ctx.restore();
+        } else if (triangulationState.isTriangulated) {
             ctx.save();
             ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
             ctx.textAlign = 'center';
@@ -3126,6 +3491,7 @@
         drawChamberLighting(dom.ctx, width, height, glowIntensity);
         drawLaboratoryIndicators(dom.ctx, width, height, glowIntensity);
         drawAstrolabe(dom.ctx, width, height, glowIntensity);
+        drawObjectives(dom.ctx);
         drawCanvasTelemetry();
     }
 
@@ -3192,9 +3558,12 @@
             gameState.gameStatus !== GAME_STATUS.GAME_OVER &&
             gameState.gameStatus !== GAME_STATUS.VICTORY
         ) {
+            missionState.scanPhase += deltaSeconds * 0.9;
             updateRingRotation(deltaSeconds);
             checkAllRingsAligned();
             checkTriangulation();
+            detectTarget();
+            updateObjectives();
         }
 
         if (gameState.gameStatus === GAME_STATUS.PLAYING && !gameState.isPaused) {
@@ -3206,6 +3575,7 @@
                 gameState.isPaused = false;
                 gameState.isGameOver = true;
                 gameState.isVictory = false;
+                updateObjectives();
                 setStatusMessage('Dawn arrived before triangulation completed. Game Over.');
                 syncHud();
                 return;
