@@ -233,13 +233,49 @@
      * Stored separately from active ring angles so levels remain data-driven.
      */
     const LEVEL_PUZZLE_CONFIGS = Object.freeze({
-        1: Object.freeze({ targetAngles: Object.freeze([Math.PI / 3, (4 * Math.PI) / 3, (5 * Math.PI) / 3]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.16, dyRatio: -0.11 }) }),
-        2: Object.freeze({ targetAngles: Object.freeze([Math.PI / 2, (7 * Math.PI) / 6, (7 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.15, dyRatio: 0.13 }) }),
-        3: Object.freeze({ targetAngles: Object.freeze([(2 * Math.PI) / 3, (5 * Math.PI) / 4, Math.PI / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.14, dyRatio: 0.14 }) }),
-        4: Object.freeze({ targetAngles: Object.freeze([(5 * Math.PI) / 6, Math.PI / 3, (3 * Math.PI) / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.17, dyRatio: -0.1 }) }),
-        5: Object.freeze({ targetAngles: Object.freeze([(7 * Math.PI) / 6, (5 * Math.PI) / 3, Math.PI / 6]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.18, dyRatio: 0.08 }) }),
-        6: Object.freeze({ targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.12, dyRatio: 0.17 }) }),
-        7: Object.freeze({ targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.15, dyRatio: -0.15 }) })
+        1: Object.freeze({
+            name: 'Dawn Calibration',
+            difficulty: 'Easy',
+            timeLimitSeconds: 180,
+            initialAngles: Object.freeze([0, 0, 0]),
+            targetAngles: Object.freeze([Math.PI / 3, (4 * Math.PI) / 3, (5 * Math.PI) / 3]),
+            toleranceRad: GAME_CONFIG.alignmentToleranceRad,
+            triangulationTolerancePx: 42,
+            ringSpeedScale: 0.7,
+            anodeHeatScale: 0.75,
+            emp: Object.freeze({
+                initialDelaySeconds: 26,
+                cooldownSeconds: 28,
+                warningDuration: 4,
+                activeDuration: 4,
+                recoveryDuration: 2.5
+            }),
+            targetOffset: Object.freeze({ dxRatio: 0.16, dyRatio: -0.11 })
+        }),
+        2: Object.freeze({
+            name: 'Precision Lock',
+            difficulty: 'Medium',
+            timeLimitSeconds: 150,
+            initialAngles: Object.freeze([Math.PI / 6, Math.PI / 3, (3 * Math.PI) / 4]),
+            targetAngles: Object.freeze([Math.PI / 2, (7 * Math.PI) / 6, (7 * Math.PI) / 4]),
+            toleranceRad: GAME_CONFIG.alignmentToleranceRad,
+            triangulationTolerancePx: 32,
+            ringSpeedScale: 1.35,
+            anodeHeatScale: 1.3,
+            emp: Object.freeze({
+                initialDelaySeconds: 14,
+                cooldownSeconds: 18,
+                warningDuration: 3.5,
+                activeDuration: 5.5,
+                recoveryDuration: 2.2
+            }),
+            targetOffset: Object.freeze({ dxRatio: -0.15, dyRatio: 0.13 })
+        }),
+        3: Object.freeze({ name: 'Sector III Drift', difficulty: 'Medium', targetAngles: Object.freeze([(2 * Math.PI) / 3, (5 * Math.PI) / 4, Math.PI / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.14, dyRatio: 0.14 }) }),
+        4: Object.freeze({ name: 'Sector IV Surge', difficulty: 'Hard', targetAngles: Object.freeze([(5 * Math.PI) / 6, Math.PI / 3, (3 * Math.PI) / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.17, dyRatio: -0.1 }) }),
+        5: Object.freeze({ name: 'Sector V Aperture', difficulty: 'Hard', targetAngles: Object.freeze([(7 * Math.PI) / 6, (5 * Math.PI) / 3, Math.PI / 6]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.18, dyRatio: 0.08 }) }),
+        6: Object.freeze({ name: 'Sector VI Thermal', difficulty: 'Hard', targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.12, dyRatio: 0.17 }) }),
+        7: Object.freeze({ name: 'Dawn Apex', difficulty: 'Hard', targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.15, dyRatio: -0.15 }) })
     });
 
     /**
@@ -266,11 +302,18 @@
         ]),
         2: Object.freeze([
             Object.freeze({
+                id: 'align_rings_l2',
+                type: 'RING_ALIGNMENT',
+                title: 'Calibrate Sector II Rings',
+                description: 'Align all 3 altitude rings within 5°',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            }),
+            Object.freeze({
                 id: 'identify_target_l2',
                 type: 'TARGET_DETECTION',
                 title: 'Triangulate Sector II Target',
-                description: 'Calibrate all 3 altitude rings & lock star bearings',
-                initialStatus: OBJECTIVE_STATUS.ACTIVE
+                description: 'Converge all 3 bearings within 32px lock',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
             })
         ]),
         3: Object.freeze([
@@ -857,6 +900,40 @@
     }
 
     /**
+     * Resolves the puzzle/difficulty configuration preset for a level.
+     * @param {number} level
+     * @returns {Object}
+     */
+    function getLevelPuzzleConfig(level) {
+        const resolved = isValidLevel(level) ? level : GAME_CONFIG.initialLevel;
+        return LEVEL_PUZZLE_CONFIGS[resolved] || LEVEL_PUZZLE_CONFIGS[GAME_CONFIG.initialLevel];
+    }
+
+    /**
+     * Resolves the triangulation pixel tolerance configured for a level.
+     * @param {number} level
+     * @returns {number}
+     */
+    function getLevelTriangulationTolerance(level) {
+        const puzzle = getLevelPuzzleConfig(level);
+        return typeof puzzle.triangulationTolerancePx === 'number' && puzzle.triangulationTolerancePx > 0
+            ? puzzle.triangulationTolerancePx
+            : GAME_CONFIG.triangulationTolerancePx;
+    }
+
+    /**
+     * Resolves merged EMP timing parameters for the specified level.
+     * @param {number} level
+     * @returns {Object}
+     */
+    function getLevelEmpConfig(level) {
+        const puzzle = getLevelPuzzleConfig(level);
+        return puzzle && puzzle.emp
+            ? { ...GAME_CONFIG.emp, ...puzzle.emp }
+            : GAME_CONFIG.emp;
+    }
+
+    /**
      * Loads an unlocked valid level into READY state with fresh level gameplay state.
      * Rejects invalid level numbers and locked levels.
      * @param {number} level
@@ -867,9 +944,14 @@
             return false;
         }
 
+        const puzzle = getLevelPuzzleConfig(level);
+        const objTitle = LEVEL_OBJECTIVE_PRESETS[level] && LEVEL_OBJECTIVE_PRESETS[level][0]
+            ? LEVEL_OBJECTIVE_PRESETS[level][0].title
+            : 'Identify Celestial Target';
+
         prepareLevel(
             level,
-            `Level ${level} of ${GAME_CONFIG.totalLevels} loaded. Press SPACE to begin — Objective: ${LEVEL_OBJECTIVE_PRESETS[level] && LEVEL_OBJECTIVE_PRESETS[level][0] ? LEVEL_OBJECTIVE_PRESETS[level][0].title : 'Identify Celestial Target'}.`
+            `Level ${level}/${GAME_CONFIG.totalLevels} (${puzzle.name} — ${puzzle.difficulty}) loaded. Press SPACE to begin — Objective: ${objTitle}.`
         );
         return true;
     }
@@ -1002,6 +1084,12 @@
      * Resets astrolabe ring rotation and alignment flags to configured baseline values.
      */
     function resetAstrolabeModel() {
+        const puzzle = getLevelPuzzleConfig(gameState.currentLevel);
+        const speedScale =
+            typeof puzzle.ringSpeedScale === 'number' && puzzle.ringSpeedScale > 0
+                ? puzzle.ringSpeedScale
+                : 1;
+
         astrolabeModel.selectedRingIndex = GAME_CONFIG.initialSelectedRing;
         astrolabeModel.alignedCount = 0;
         astrolabeModel.isPuzzleCompleted = false;
@@ -1009,8 +1097,15 @@
         for (let i = 0; i < astrolabeModel.rings.length; i += 1) {
             const ring = astrolabeModel.rings[i];
             const spec = ASTROLABE_RING_BLUEPRINTS[i];
-            ring.angle = spec.initialAngle;
-            ring.rotationSpeed = spec.rotationSpeed;
+            const initialAngle =
+                Array.isArray(puzzle.initialAngles) &&
+                typeof puzzle.initialAngles[i] === 'number' &&
+                Number.isFinite(puzzle.initialAngles[i])
+                    ? normalizeAngle(puzzle.initialAngles[i])
+                    : spec.initialAngle;
+
+            ring.angle = initialAngle;
+            ring.rotationSpeed = spec.rotationSpeed * speedScale;
             ring.direction = spec.direction;
             ring.manualControl = false;
             ring.isSelected = i === astrolabeModel.selectedRingIndex;
@@ -1208,9 +1303,10 @@
         gameState.isGameOver = false;
         gameState.isVictory = false;
 
+        const puzzle = getLevelPuzzleConfig(gameState.currentLevel);
         syncHud();
         setStatusMessage(
-            `Chamber active: Level ${gameState.currentLevel} of ${GAME_CONFIG.totalLevels} | Lives ${gameState.lives}/${GAME_CONFIG.maxLives}.`
+            `Chamber active: Level ${gameState.currentLevel}/${GAME_CONFIG.totalLevels} (${puzzle.name} — ${puzzle.difficulty}) | Lives ${gameState.lives}/${GAME_CONFIG.maxLives}.`
         );
         return true;
     }
@@ -1321,9 +1417,10 @@
                     ? levelManagerState.currentLevel
                     : GAME_CONFIG.initialLevel;
 
+        const puzzle = getLevelPuzzleConfig(preservedLevel);
         prepareLevel(
             preservedLevel,
-            `Level ${preservedLevel} reset. Press SPACE to begin — Objective: ${LEVEL_OBJECTIVE_PRESETS[preservedLevel] && LEVEL_OBJECTIVE_PRESETS[preservedLevel][0] ? LEVEL_OBJECTIVE_PRESETS[preservedLevel][0].title : 'Identify Celestial Target'}.`
+            `Level ${preservedLevel}/${GAME_CONFIG.totalLevels} (${puzzle.name} — ${puzzle.difficulty}) reset. Press SPACE to begin — Objective: ${LEVEL_OBJECTIVE_PRESETS[preservedLevel] && LEVEL_OBJECTIVE_PRESETS[preservedLevel][0] ? LEVEL_OBJECTIVE_PRESETS[preservedLevel][0].title : 'Identify Celestial Target'}.`
         );
     }
 
@@ -1918,6 +2015,7 @@
         const rays = triangulationState.rays;
         const rings = astrolabeModel.rings;
 
+        const triTolerance = getLevelTriangulationTolerance(gameState.currentLevel);
         let establishedCount = 0;
 
         for (let i = 0; i < stars.length; i += 1) {
@@ -1953,7 +2051,7 @@
             ray.isEstablished =
                 Boolean(ring.isAligned) &&
                 Number.isFinite(perpDistance) &&
-                perpDistance <= GAME_CONFIG.triangulationTolerancePx;
+                perpDistance <= triTolerance;
 
             if (ray.isEstablished) {
                 establishedCount += 1;
@@ -2068,9 +2166,10 @@
             triangulationState.convergenceCentroid = { x: cx, y: cy };
 
             const wasTriangulated = triangulationState.isTriangulated;
+            const triTolerance = getLevelTriangulationTolerance(gameState.currentLevel);
             const isSuccess =
                 triangulationState.establishedCount === rays.length &&
-                distToTarget <= GAME_CONFIG.triangulationTolerancePx;
+                distToTarget <= triTolerance;
 
             triangulationState.isTriangulated = isSuccess;
             triangulationState.isConverging =
@@ -2220,6 +2319,15 @@
             }
 
             if (
+                obj.type === 'RING_ALIGNMENT' &&
+                astrolabeModel.isPuzzleCompleted &&
+                astrolabeModel.alignedCount === astrolabeModel.rings.length &&
+                obj.status === OBJECTIVE_STATUS.ACTIVE
+            ) {
+                obj.status = OBJECTIVE_STATUS.COMPLETED;
+            }
+
+            if (
                 obj.type === 'TARGET_DETECTION' &&
                 missionState.targetDetected &&
                 obj.status === OBJECTIVE_STATUS.ACTIVE
@@ -2240,6 +2348,12 @@
                 if (objectives[i].status === OBJECTIVE_STATUS.LOCKED) {
                     objectives[i].status = OBJECTIVE_STATUS.ACTIVE;
                     nextActiveIndex = i;
+                    if (objectives[i].type === 'TARGET_DETECTION' && missionState.targetDetected) {
+                        objectives[i].status = OBJECTIVE_STATUS.COMPLETED;
+                        completedCount += 1;
+                        nextActiveIndex = -1;
+                        continue;
+                    }
                     break;
                 }
             }
@@ -2262,11 +2376,12 @@
      * Initializes or resets the EMP hazard scheduler and clears any active control lock.
      */
     function initializeEmp() {
+        const cfg = getLevelEmpConfig(gameState.currentLevel);
         empState.status = EMP_STATUS.INACTIVE;
         empState.stateTimer = 0;
         empState.stateDuration = 0;
         empState.elapsedGameplaySeconds = 0;
-        empState.nextTriggerTime = GAME_CONFIG.emp.initialDelaySeconds;
+        empState.nextTriggerTime = cfg.initialDelaySeconds;
         empState.pulsePhase = 0;
         empState.cycleCount = 0;
     }
@@ -2293,7 +2408,7 @@
             return;
         }
 
-        const cfg = GAME_CONFIG.emp;
+        const cfg = getLevelEmpConfig(gameState.currentLevel);
         empState.pulsePhase += deltaTime * 4;
 
         if (empState.status === EMP_STATUS.INACTIVE) {
@@ -2381,6 +2496,11 @@
      */
     function initializeAnodes() {
         const cfg = GAME_CONFIG.anodes;
+        const puzzle = getLevelPuzzleConfig(gameState.currentLevel);
+        const heatScale =
+            typeof puzzle.anodeHeatScale === 'number' && puzzle.anodeHeatScale > 0
+                ? puzzle.anodeHeatScale
+                : 1;
         const span = Math.max(1, cfg.criticalTemp - cfg.ambientTemp);
 
         anodeHazardState.criticalCount = 0;
@@ -2392,6 +2512,7 @@
         for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
             const anode = anodeHazardState.anodes[i];
             const spec = GLASS_ANODE_BLUEPRINTS[i];
+            anode.heatRate = spec.heatRate * heatScale;
             anode.temperature = spec.initialTemp;
             anode.heatLevel = Math.max(0, Math.min(1, (spec.initialTemp - cfg.ambientTemp) / span));
             anode.status = spec.initialTemp >= cfg.heatingThresholdTemp
@@ -5081,9 +5202,15 @@
         ctx.save();
         ctx.font = '600 13px "Cascadia Code", "Consolas", monospace';
 
+        const puzzleCfg = getLevelPuzzleConfig(gameState.currentLevel);
+
         ctx.textAlign = 'left';
         ctx.fillStyle = GAME_CONFIG.colors.cyan;
-        ctx.fillText(`LEVEL: ${gameState.currentLevel}/${GAME_CONFIG.totalLevels}`, 42, 48);
+        ctx.fillText(
+            `LVL ${gameState.currentLevel}/${GAME_CONFIG.totalLevels} // ${puzzleCfg.name.toUpperCase()} [${puzzleCfg.difficulty.toUpperCase()}]`,
+            42,
+            48
+        );
 
         ctx.fillStyle = GAME_CONFIG.colors.tungstenGold;
         ctx.fillText(`SCORE: ${gameState.score}`, 42, 70);
@@ -5900,8 +6027,7 @@
      * @param {number} height
      */
     function drawVictoryScreen(ctx, width, height) {
-        const objective = missionState.objectives[0];
-        const challengeTitle = objective ? objective.title : 'Celestial Calibration';
+        const puzzleCfg = getLevelPuzzleConfig(gameState.currentLevel);
         const nextLevel = gameState.currentLevel + 1;
         const canAdvance =
             gameState.currentLevel < GAME_CONFIG.totalLevels && isLevelUnlocked(nextLevel);
@@ -5914,7 +6040,7 @@
                 ? `OPTICAL CHAMBER CALIBRATION COMPLETE // LEVEL ${nextLevel} UNLOCKED`
                 : `ALL ${GAME_CONFIG.totalLevels} OPTICAL SECTORS CALIBRATED`,
             title: 'VICTORY',
-            subtitle: `LEVEL ${gameState.currentLevel} // ${challengeTitle.toUpperCase()}`,
+            subtitle: `LVL ${gameState.currentLevel} (${puzzleCfg.difficulty.toUpperCase()}) // ${puzzleCfg.name.toUpperCase()}`,
             rows: [
                 ['FINAL SCORE', String(gameState.score), GAME_CONFIG.colors.tungstenGold],
                 ['TIME REMAINING', formatTime(gameState.remainingTime), GAME_CONFIG.colors.cyan],
@@ -5936,6 +6062,7 @@
      * @param {number} height
      */
     function drawGameOverScreen(ctx, width, height) {
+        const puzzleCfg = getLevelPuzzleConfig(gameState.currentLevel);
         const reason =
             challengeValidationState.failureReason ||
             (gameState.lives <= 0 ? 'Anode thermal depletion' : 'Dawn timer expired');
@@ -5945,7 +6072,7 @@
             borderColor: 'rgba(255, 107, 87, 0.5)',
             eyebrow: 'OPTICAL CHAMBER TERMINATED',
             title: 'GAME OVER',
-            subtitle: `LEVEL ${gameState.currentLevel} OF ${GAME_CONFIG.totalLevels} // MISSION FAILED`,
+            subtitle: `LEVEL ${gameState.currentLevel} (${puzzleCfg.name.toUpperCase()} // ${puzzleCfg.difficulty.toUpperCase()})`,
             rows: [
                 ['FINAL SCORE', String(gameState.score), GAME_CONFIG.colors.tungstenGold],
                 ['TARGETS COMPLETED', `${missionState.completedCount}/${missionState.totalCount}`, GAME_CONFIG.colors.cyan],
