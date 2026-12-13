@@ -430,7 +430,27 @@
      */
     const endScreenState = {
         isRestartHovered: false,
-        restartButtonRect: null
+        isNextLevelHovered: false,
+        restartButtonRect: null,
+        nextLevelButtonRect: null
+    };
+
+    /**
+     * Centralized level management state tracking Levels 1-7 independently of gameplay score/state.
+     */
+    const levelManagerState = {
+        currentLevel: GAME_CONFIG.initialLevel,
+        highestUnlockedLevel: GAME_CONFIG.initialLevel,
+        levels: Array.from({ length: GAME_CONFIG.totalLevels }, (_, index) => {
+            const levelNumber = index + 1;
+            return {
+                level: levelNumber,
+                unlocked: levelNumber === GAME_CONFIG.initialLevel,
+                completed: false,
+                completionCount: 0,
+                bestScore: 0
+            };
+        })
     };
 
     /**
@@ -687,18 +707,194 @@
     }
 
     /**
-     * Validates and applies a level number if valid.
+     * Validates and switches level only if valid and already unlocked.
      * @param {number} level
      * @returns {boolean}
      */
     function setLevel(level) {
-        if (!isValidLevel(level)) {
+        if (!isValidLevel(level) || !isLevelUnlocked(level)) {
             return false;
         }
 
+        levelManagerState.currentLevel = level;
         gameState.currentLevel = level;
         syncHud();
         return true;
+    }
+
+    /**
+     * Resets centralized level management records (only Level 1 unlocked initially).
+     */
+    function initializeLevelManager() {
+        levelManagerState.currentLevel = GAME_CONFIG.initialLevel;
+        levelManagerState.highestUnlockedLevel = GAME_CONFIG.initialLevel;
+
+        for (let i = 0; i < levelManagerState.levels.length; i += 1) {
+            const record = levelManagerState.levels[i];
+            record.level = i + 1;
+            record.unlocked = record.level === GAME_CONFIG.initialLevel;
+            record.completed = false;
+            record.completionCount = 0;
+            record.bestScore = 0;
+        }
+
+        gameState.currentLevel = GAME_CONFIG.initialLevel;
+    }
+
+    /**
+     * Returns the mutable internal record for a valid level number [1..totalLevels], or null.
+     * @param {number} level
+     * @returns {Object|null}
+     */
+    function findLevelRecord(level) {
+        if (!isValidLevel(level)) {
+            return null;
+        }
+
+        return levelManagerState.levels[level - 1] || null;
+    }
+
+    /**
+     * Returns a defensive snapshot of a level record, or null if invalid.
+     * @param {number} level
+     * @returns {Object|null}
+     */
+    function getLevelRecord(level) {
+        const record = findLevelRecord(level);
+        return record ? { ...record } : null;
+    }
+
+    /**
+     * Returns defensive copies of all 7 level records.
+     * @returns {Array<Object>}
+     */
+    function getAllLevelRecords() {
+        return levelManagerState.levels.map((record) => ({ ...record }));
+    }
+
+    /**
+     * Returns true when a level number is valid and unlocked.
+     * @param {number} level
+     * @returns {boolean}
+     */
+    function isLevelUnlocked(level) {
+        const record = findLevelRecord(level);
+        return Boolean(record && record.unlocked);
+    }
+
+    /**
+     * Returns true when a level number is valid and completed.
+     * @param {number} level
+     * @returns {boolean}
+     */
+    function isLevelCompleted(level) {
+        const record = findLevelRecord(level);
+        return Boolean(record && record.completed);
+    }
+
+    /**
+     * Returns the count of completed levels across Levels 1-7.
+     * @returns {number}
+     */
+    function getCompletedLevelCount() {
+        let count = 0;
+        for (let i = 0; i < levelManagerState.levels.length; i += 1) {
+            if (levelManagerState.levels[i].completed) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Records successful completion of a valid level and unlocks the next level (up to Level 7)
+     * at most once, without advancing automatically or unlocking on game over.
+     * @param {number} level
+     * @param {number} [finalScore=0]
+     * @returns {{completedLevel: number, unlockedNextLevel: number|null, newlyUnlocked: boolean}|null}
+     */
+    function completeLevel(level, finalScore = 0) {
+        if (!isValidLevel(level) || gameState.isGameOver || timerState.hasTimedOut) {
+            return null;
+        }
+
+        const record = findLevelRecord(level);
+        if (!record || !record.unlocked) {
+            return null;
+        }
+
+        const safeScore = typeof finalScore === 'number' && Number.isFinite(finalScore)
+            ? Math.max(0, Math.round(finalScore))
+            : 0;
+
+        record.completed = true;
+        record.completionCount += 1;
+        record.bestScore = Math.max(record.bestScore, safeScore);
+
+        let unlockedNextLevel = null;
+        let newlyUnlocked = false;
+
+        if (level < GAME_CONFIG.totalLevels) {
+            const nextRecord = findLevelRecord(level + 1);
+            if (nextRecord && !nextRecord.unlocked) {
+                nextRecord.unlocked = true;
+                newlyUnlocked = true;
+            }
+            if (nextRecord && nextRecord.unlocked) {
+                unlockedNextLevel = nextRecord.level;
+                levelManagerState.highestUnlockedLevel = Math.max(
+                    levelManagerState.highestUnlockedLevel,
+                    nextRecord.level
+                );
+            }
+        }
+
+        return {
+            completedLevel: level,
+            unlockedNextLevel,
+            newlyUnlocked
+        };
+    }
+
+    /**
+     * Loads an unlocked valid level into READY state with fresh level gameplay state.
+     * Rejects invalid level numbers and locked levels.
+     * @param {number} level
+     * @returns {boolean}
+     */
+    function loadLevel(level) {
+        if (!isValidLevel(level) || !isLevelUnlocked(level)) {
+            return false;
+        }
+
+        prepareLevel(
+            level,
+            `Level ${level} of ${GAME_CONFIG.totalLevels} loaded. Press SPACE to begin — Objective: ${LEVEL_OBJECTIVE_PRESETS[level] && LEVEL_OBJECTIVE_PRESETS[level][0] ? LEVEL_OBJECTIVE_PRESETS[level][0].title : 'Identify Celestial Target'}.`
+        );
+        return true;
+    }
+
+    /**
+     * Safely advances from a completed level to the next unlocked level (up to Level 7).
+     * Never wraps past Level 7 and never advances if the current level is incomplete.
+     * @returns {boolean}
+     */
+    function advanceToNextLevel() {
+        const current = levelManagerState.currentLevel;
+        const nextLevel = current + 1;
+
+        if (
+            gameState.isGameOver ||
+            timerState.hasTimedOut ||
+            !isValidLevel(current) ||
+            !isLevelCompleted(current) ||
+            !isValidLevel(nextLevel) ||
+            !isLevelUnlocked(nextLevel)
+        ) {
+            return false;
+        }
+
+        return loadLevel(nextLevel);
     }
 
     /**
@@ -858,7 +1054,10 @@
         gameState.targetsCompleted = 0;
         gameState.totalTargets = astrolabeModel.rings.length;
         endScreenState.isRestartHovered = false;
+        endScreenState.isNextLevelHovered = false;
         endScreenState.restartButtonRect = null;
+        endScreenState.nextLevelButtonRect = null;
+        initializeLevelManager();
         initializeTimer(getConfiguredTimeLimit(gameState.currentLevel));
         resetAstrolabeModel();
         initializeObjectives(gameState.currentLevel);
@@ -1070,14 +1269,17 @@
     }
 
     /**
-     * Resets the current level's timer, ring angles, selection, and input state.
+     * Shared helper that prepares any valid unlocked level into clean READY state.
+     * @param {number} level
+     * @param {string} statusMessage
      */
-    function resetCurrentLevel() {
-        const preservedLevel = isValidLevel(gameState.currentLevel)
-            ? gameState.currentLevel
+    function prepareLevel(level, statusMessage) {
+        const targetLevel = isValidLevel(level) && isLevelUnlocked(level)
+            ? level
             : GAME_CONFIG.initialLevel;
 
-        gameState.currentLevel = preservedLevel;
+        levelManagerState.currentLevel = targetLevel;
+        gameState.currentLevel = targetLevel;
         gameState.score = GAME_CONFIG.initialScore;
         gameState.lives = GAME_CONFIG.maxLives;
         gameState.gameStatus = GAME_STATUS.READY;
@@ -1087,11 +1289,13 @@
         gameState.targetsCompleted = 0;
 
         endScreenState.isRestartHovered = false;
+        endScreenState.isNextLevelHovered = false;
         endScreenState.restartButtonRect = null;
+        endScreenState.nextLevelButtonRect = null;
 
-        initializeTimer(getConfiguredTimeLimit(preservedLevel));
+        initializeTimer(getConfiguredTimeLimit(targetLevel));
         resetAstrolabeModel();
-        initializeObjectives(gameState.currentLevel);
+        initializeObjectives(targetLevel);
         initializeEmp();
         initializeAnodes();
         initializeChallengeValidation();
@@ -1099,9 +1303,28 @@
         resetInputState();
         syncHud();
         setStatusMessage(
-            `Level ${gameState.currentLevel} reset. Press SPACE to begin — Objective: ${missionState.objectives[0] ? missionState.objectives[0].title : 'Identify Celestial Target'}.`
+            statusMessage ||
+            `Level ${targetLevel} reset. Press SPACE to begin — Objective: ${missionState.objectives[0] ? missionState.objectives[0].title : 'Identify Celestial Target'}.`
         );
         render();
+    }
+
+    /**
+     * Resets the current level's timer, score, lives, rings, hazards, and input state
+     * without advancing to another level.
+     */
+    function resetCurrentLevel() {
+        const preservedLevel =
+            isValidLevel(gameState.currentLevel) && isLevelUnlocked(gameState.currentLevel)
+                ? gameState.currentLevel
+                : isValidLevel(levelManagerState.currentLevel)
+                    ? levelManagerState.currentLevel
+                    : GAME_CONFIG.initialLevel;
+
+        prepareLevel(
+            preservedLevel,
+            `Level ${preservedLevel} reset. Press SPACE to begin — Objective: ${LEVEL_OBJECTIVE_PRESETS[preservedLevel] && LEVEL_OBJECTIVE_PRESETS[preservedLevel][0] ? LEVEL_OBJECTIVE_PRESETS[preservedLevel][0].title : 'Identify Celestial Target'}.`
+        );
     }
 
     /**
@@ -2539,12 +2762,16 @@
         gameState.isPaused = false;
         gameState.isGameOver = false;
 
+        const levelResult = completeLevel(gameState.currentLevel, gameState.score);
         const completedObj = missionState.objectives[0];
         const challengeTitle = completedObj ? completedObj.title : `Level ${gameState.currentLevel}`;
+        const nextHint = levelResult && levelResult.unlockedNextLevel
+            ? `Level ${levelResult.unlockedNextLevel} unlocked! Click NEXT LEVEL or RESTART LEVEL.`
+            : `All ${GAME_CONFIG.totalLevels} levels completed! Click RESTART LEVEL or press R.`;
 
         syncHud();
         setStatusMessage(
-            `VICTORY — ${challengeTitle} (Level ${gameState.currentLevel}) complete! Final Score: ${gameState.score}. Click RESTART LEVEL or press R.`
+            `VICTORY — ${challengeTitle} (Level ${gameState.currentLevel}) complete! Final Score: ${gameState.score}. ${nextHint}`
         );
     }
 
@@ -2933,14 +3160,19 @@
         }
 
         if (
-            (gameState.isVictory ||
-                gameState.isGameOver ||
-                gameState.gameStatus === GAME_STATUS.VICTORY ||
-                gameState.gameStatus === GAME_STATUS.GAME_OVER) &&
-            isPointInRect(pos.x, pos.y, endScreenState.restartButtonRect)
+            gameState.isVictory ||
+            gameState.isGameOver ||
+            gameState.gameStatus === GAME_STATUS.VICTORY ||
+            gameState.gameStatus === GAME_STATUS.GAME_OVER
         ) {
-            resetCurrentLevel();
-            return;
+            if (isPointInRect(pos.x, pos.y, endScreenState.nextLevelButtonRect)) {
+                advanceToNextLevel();
+                return;
+            }
+            if (isPointInRect(pos.x, pos.y, endScreenState.restartButtonRect)) {
+                resetCurrentLevel();
+                return;
+            }
         }
 
         const hitRingIndex = findRingAtPosition(pos.x, pos.y);
@@ -2995,17 +3227,20 @@
                     gameState.isGameOver ||
                     gameState.gameStatus === GAME_STATUS.VICTORY ||
                     gameState.gameStatus === GAME_STATUS.GAME_OVER) &&
-                endScreenState.restartButtonRect
+                (endScreenState.restartButtonRect || endScreenState.nextLevelButtonRect)
             ) {
-                const hovered = isPointInRect(pos.x, pos.y, endScreenState.restartButtonRect);
-                endScreenState.isRestartHovered = hovered;
+                const restartHovered = isPointInRect(pos.x, pos.y, endScreenState.restartButtonRect);
+                const nextHovered = isPointInRect(pos.x, pos.y, endScreenState.nextLevelButtonRect);
+                endScreenState.isRestartHovered = restartHovered;
+                endScreenState.isNextLevelHovered = nextHovered;
                 if (event.target === dom.canvas) {
-                    dom.canvas.style.cursor = hovered ? 'pointer' : 'default';
+                    dom.canvas.style.cursor = restartHovered || nextHovered ? 'pointer' : 'default';
                 }
                 return;
             }
 
             endScreenState.isRestartHovered = false;
+            endScreenState.isNextLevelHovered = false;
             if (event.target === dom.canvas) {
                 if (isGameplayActive() && !isChallengeConcluded() && !areControlsLocked()) {
                     const hoverIndex = findRingAtPosition(pos.x, pos.y);
@@ -5500,21 +5735,31 @@
     }
 
     /**
-     * Computes the centered restart button bounds for Victory and Game Over screens.
+     * Computes button rectangles for Victory and Game Over screens.
      * @param {number} width
      * @param {number} height
-     * @returns {{x: number, y: number, width: number, height: number}}
+     * @param {boolean} hasNextLevelButton
+     * @returns {{restartRect: Object, nextRect: Object|null}}
      */
-    function getEndScreenRestartRect(width, height) {
-        const panelH = 336;
+    function getEndScreenButtonRects(width, height, hasNextLevelButton) {
+        const panelH = 360;
         const panelY = Math.round((height - panelH) * 0.5);
-        const btnW = 220;
+        const btnY = panelY + panelH - 74;
         const btnH = 38;
+        const centerX = Math.round(width * 0.5);
+
+        if (hasNextLevelButton) {
+            const btnW = 192;
+            return {
+                restartRect: { x: centerX - btnW - 10, y: btnY, width: btnW, height: btnH },
+                nextRect: { x: centerX + 10, y: btnY, width: btnW, height: btnH }
+            };
+        }
+
+        const singleW = 220;
         return {
-            x: Math.round((width - btnW) * 0.5),
-            y: panelY + panelH - 72,
-            width: btnW,
-            height: btnH
+            restartRect: { x: Math.round((width - singleW) * 0.5), y: btnY, width: singleW, height: btnH },
+            nextRect: null
         };
     }
 
@@ -5528,14 +5773,16 @@
      */
     function drawModalPanelShell(ctx, width, height, options) {
         const panelW = 470;
-        const panelH = 336;
+        const panelH = 360;
         const panelX = Math.round((width - panelW) * 0.5);
         const panelY = Math.round((height - panelH) * 0.5);
         const centerX = width * 0.5;
         const centerY = height * 0.5;
         const accentColor = options.accentColor || GAME_CONFIG.colors.cyan;
-        const btnRect = getEndScreenRestartRect(width, height);
-        endScreenState.restartButtonRect = btnRect;
+        const hasNextBtn = Boolean(options.nextButtonLabel);
+        const { restartRect, nextRect } = getEndScreenButtonRects(width, height, hasNextBtn);
+        endScreenState.restartButtonRect = restartRect;
+        endScreenState.nextLevelButtonRect = nextRect;
 
         ctx.save();
 
@@ -5593,7 +5840,7 @@
         const rows = Array.isArray(options.rows) ? options.rows : [];
         for (let i = 0; i < rows.length; i += 1) {
             const [label, value, valueColor] = rows[i];
-            const rowY = panelY + 124 + i * 28;
+            const rowY = panelY + 124 + i * 26;
 
             ctx.textAlign = 'left';
             ctx.font = '600 11.5px "Cascadia Code", "Consolas", monospace';
@@ -5607,23 +5854,41 @@
         }
 
         // Interactive Restart Button
-        const hovered = endScreenState.isRestartHovered;
-        ctx.fillStyle = hovered ? 'rgba(56, 232, 255, 0.22)' : 'rgba(13, 30, 56, 0.92)';
-        ctx.fillRect(btnRect.x, btnRect.y, btnRect.width, btnRect.height);
+        const hoveredRestart = endScreenState.isRestartHovered;
+        ctx.fillStyle = hoveredRestart ? 'rgba(56, 232, 255, 0.22)' : 'rgba(13, 30, 56, 0.92)';
+        ctx.fillRect(restartRect.x, restartRect.y, restartRect.width, restartRect.height);
 
-        ctx.strokeStyle = hovered ? GAME_CONFIG.colors.tungstenGold : accentColor;
-        ctx.lineWidth = hovered ? 1.8 : 1.3;
-        ctx.strokeRect(btnRect.x, btnRect.y, btnRect.width, btnRect.height);
+        ctx.strokeStyle = hoveredRestart ? GAME_CONFIG.colors.tungstenGold : accentColor;
+        ctx.lineWidth = hoveredRestart ? 1.8 : 1.3;
+        ctx.strokeRect(restartRect.x, restartRect.y, restartRect.width, restartRect.height);
 
         ctx.textAlign = 'center';
         ctx.font = '700 12.5px "Cascadia Code", "Consolas", monospace';
-        ctx.fillStyle = hovered ? GAME_CONFIG.colors.tungstenCore : GAME_CONFIG.colors.textPrimary;
-        ctx.fillText('RESTART LEVEL', centerX, btnRect.y + 23);
+        ctx.fillStyle = hoveredRestart ? GAME_CONFIG.colors.tungstenCore : GAME_CONFIG.colors.textPrimary;
+        ctx.fillText('RESTART LEVEL', restartRect.x + restartRect.width * 0.5, restartRect.y + 23);
 
-        // Keyboard instruction hint
+        // Optional Next Level Button (Victory on Levels 1..6 when unlocked)
+        if (nextRect) {
+            const hoveredNext = endScreenState.isNextLevelHovered;
+            ctx.fillStyle = hoveredNext ? 'rgba(61, 255, 158, 0.24)' : 'rgba(12, 42, 40, 0.92)';
+            ctx.fillRect(nextRect.x, nextRect.y, nextRect.width, nextRect.height);
+
+            ctx.strokeStyle = hoveredNext ? GAME_CONFIG.colors.tungstenGold : GAME_CONFIG.colors.alignedGreen;
+            ctx.lineWidth = hoveredNext ? 1.8 : 1.4;
+            ctx.strokeRect(nextRect.x, nextRect.y, nextRect.width, nextRect.height);
+
+            ctx.fillStyle = hoveredNext ? GAME_CONFIG.colors.tungstenCore : GAME_CONFIG.colors.alignedGreen;
+            ctx.fillText(options.nextButtonLabel, nextRect.x + nextRect.width * 0.5, nextRect.y + 23);
+        }
+
+        // Keyboard / progression instruction hint
         ctx.font = '500 10.5px "Cascadia Code", "Consolas", monospace';
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
-        ctx.fillText('Press R to restart current level', centerX, btnRect.y + btnRect.height + 19);
+        ctx.fillText(
+            options.hintText || 'Press R to restart current level',
+            centerX,
+            restartRect.y + restartRect.height + 19
+        );
 
         ctx.restore();
     }
@@ -5637,19 +5902,30 @@
     function drawVictoryScreen(ctx, width, height) {
         const objective = missionState.objectives[0];
         const challengeTitle = objective ? objective.title : 'Celestial Calibration';
+        const nextLevel = gameState.currentLevel + 1;
+        const canAdvance =
+            gameState.currentLevel < GAME_CONFIG.totalLevels && isLevelUnlocked(nextLevel);
+        const completedLevels = getCompletedLevelCount();
 
         drawModalPanelShell(ctx, width, height, {
             accentColor: GAME_CONFIG.colors.alignedGreen,
             borderColor: 'rgba(61, 255, 158, 0.48)',
-            eyebrow: 'OPTICAL CHAMBER CALIBRATION COMPLETE',
+            eyebrow: canAdvance
+                ? `OPTICAL CHAMBER CALIBRATION COMPLETE // LEVEL ${nextLevel} UNLOCKED`
+                : `ALL ${GAME_CONFIG.totalLevels} OPTICAL SECTORS CALIBRATED`,
             title: 'VICTORY',
             subtitle: `LEVEL ${gameState.currentLevel} // ${challengeTitle.toUpperCase()}`,
             rows: [
                 ['FINAL SCORE', String(gameState.score), GAME_CONFIG.colors.tungstenGold],
                 ['TIME REMAINING', formatTime(gameState.remainingTime), GAME_CONFIG.colors.cyan],
                 ['LIVES REMAINING', `${gameState.lives}/${GAME_CONFIG.maxLives}`, GAME_CONFIG.colors.alignedGreen],
-                ['TARGETS COMPLETED', `${missionState.completedCount}/${missionState.totalCount}`, GAME_CONFIG.colors.alignedGreen]
-            ]
+                ['TARGETS COMPLETED', `${missionState.completedCount}/${missionState.totalCount}`, GAME_CONFIG.colors.alignedGreen],
+                ['LEVELS COMPLETED', `${completedLevels}/${GAME_CONFIG.totalLevels}`, GAME_CONFIG.colors.cyan]
+            ],
+            nextButtonLabel: canAdvance ? `NEXT LEVEL (${nextLevel})` : null,
+            hintText: canAdvance
+                ? `Press R to restart Level ${gameState.currentLevel} or click NEXT LEVEL (${nextLevel})`
+                : 'Press R to replay current level'
         });
     }
 
@@ -5696,7 +5972,9 @@
             drawGameOverScreen(ctx, width, height);
         } else {
             endScreenState.restartButtonRect = null;
+            endScreenState.nextLevelButtonRect = null;
             endScreenState.isRestartHovered = false;
+            endScreenState.isNextLevelHovered = false;
         }
     }
 
