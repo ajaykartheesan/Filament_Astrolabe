@@ -395,7 +395,47 @@
             }),
             targetOffset: Object.freeze({ dxRatio: -0.12, dyRatio: 0.17 })
         }),
-        7: Object.freeze({ name: 'Dawn Apex', difficulty: 'Hard', targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.15, dyRatio: -0.15 }) })
+        7: Object.freeze({
+            name: 'Dawn Apex',
+            difficulty: 'Grandmaster',
+            timeLimitSeconds: 140,
+            initialAngles: Object.freeze([Math.PI / 2, (3 * Math.PI) / 4, (5 * Math.PI) / 6]),
+            targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]),
+            toleranceRad: (3.2 * Math.PI) / 180,
+            triangulationTolerancePx: 18,
+            ringSpeedScale: 1.75,
+            anodeHeatScale: 1.75,
+            emp: Object.freeze({
+                initialDelaySeconds: 10,
+                cooldownSeconds: 13,
+                warningDuration: 3,
+                activeDuration: 5,
+                recoveryDuration: 2
+            }),
+            aperture: Object.freeze({
+                enabled: true,
+                radius: 18
+            }),
+            thermal: Object.freeze({
+                enabled: true,
+                initialAnodeTemps: Object.freeze([76, 84, 78]),
+                anodeHeatRates: Object.freeze([4.6, 5.4, 5.0]),
+                safeThreshold: 55,
+                warningThreshold: 65,
+                criticalThreshold: 82,
+                overheatThreshold: 98,
+                minTemp: 25,
+                maxTemp: 115,
+                requiredHoldSeconds: 4.5,
+                coolantMax: 100,
+                coolantCost: 22,
+                coolantRegenPerSec: 10,
+                coolantDropAmount: 24,
+                coolantCooldownSeconds: 1.15,
+                overheatPenaltyInterval: 3.0
+            }),
+            targetOffset: Object.freeze({ dxRatio: 0.15, dyRatio: -0.15 })
+        })
     });
 
     /**
@@ -516,11 +556,32 @@
         ]),
         7: Object.freeze([
             Object.freeze({
-                id: 'identify_target_l7',
-                type: 'TARGET_DETECTION',
-                title: 'Triangulate Dawn Apex Target',
-                description: 'Complete final triangulation before solar saturation',
+                id: 'thermal_stabilize_l7',
+                type: 'THERMAL_STABILIZATION',
+                title: 'Thermal Stabilization',
+                description: 'Hold safe chamber temp (<=55°C) for 4.5s via [C] vent',
                 initialStatus: OBJECTIVE_STATUS.ACTIVE
+            }),
+            Object.freeze({
+                id: 'align_rings_l7',
+                type: 'RING_ALIGNMENT',
+                title: 'Astrolabe Calibration',
+                description: 'Align all 3 altitude rings within 3.2°',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
+            }),
+            Object.freeze({
+                id: 'aperture_align_l7',
+                type: 'APERTURE_ALIGNMENT',
+                title: 'Dawn Aperture Alignment',
+                description: 'Converge star bearings inside 18px aperture',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
+            }),
+            Object.freeze({
+                id: 'final_dawn_lock_l7',
+                type: 'THERMAL_OPTICAL_LOCK',
+                title: 'Final Dawn Lock',
+                description: 'Keep chamber SAFE (<=55°C) & press [E] to lock',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
             })
         ])
     });
@@ -689,6 +750,7 @@
     const levelManagerState = {
         currentLevel: GAME_CONFIG.initialLevel,
         highestUnlockedLevel: GAME_CONFIG.initialLevel,
+        isCampaignCompleted: false,
         levels: Array.from({ length: GAME_CONFIG.totalLevels }, (_, index) => {
             const levelNumber = index + 1;
             return {
@@ -976,6 +1038,7 @@
     function initializeLevelManager() {
         levelManagerState.currentLevel = GAME_CONFIG.initialLevel;
         levelManagerState.highestUnlockedLevel = GAME_CONFIG.initialLevel;
+        levelManagerState.isCampaignCompleted = false;
 
         for (let i = 0; i < levelManagerState.levels.length; i += 1) {
             const record = levelManagerState.levels[i];
@@ -1095,6 +1158,8 @@
                     nextRecord.level
                 );
             }
+        } else if (getCompletedLevelCount() === GAME_CONFIG.totalLevels) {
+            levelManagerState.isCampaignCompleted = true;
         }
 
         return {
@@ -2460,7 +2525,9 @@
             return;
         }
 
+        const thermalReady = !thermalState.enabled || thermalState.isStabilized;
         const ringsReady = Boolean(
+            thermalReady &&
             astrolabeModel.isPuzzleCompleted &&
             astrolabeModel.alignedCount === astrolabeModel.rings.length
         );
@@ -2505,6 +2572,10 @@
      * @returns {boolean} True if optical lock was confirmed.
      */
     function confirmApertureLock() {
+        if (thermalState.enabled) {
+            return confirmThermalOpticalLock();
+        }
+
         if (!apertureState.enabled || apertureState.isConfirmed) {
             return false;
         }
@@ -2814,14 +2885,30 @@
             return false;
         }
 
+        const cfg = getLevelThermalConfig(gameState.currentLevel);
+        const tolDeg = ((getLevelPuzzleConfig(gameState.currentLevel).toleranceRad || GAME_CONFIG.alignmentToleranceRad) * 180 / Math.PI).toFixed(1);
+
         if (!thermalState.isStabilized) {
-            setStatusMessage('OBJECTIVE 1 INCOMPLETE — Stabilize chamber temperature (<=55°C for 4.0s) first.');
+            setStatusMessage(
+                `OBJECTIVE 1 INCOMPLETE — Stabilize chamber temperature (<=${cfg ? cfg.safeThreshold : 55}°C for ${thermalState.requiredHoldSeconds.toFixed(1)}s) first.`
+            );
             showHudFeedback('STABILIZE THERMAL FIRST', GAME_CONFIG.colors.tungstenGold);
             return false;
         }
 
         if (!astrolabeModel.isPuzzleCompleted || astrolabeModel.alignedCount !== astrolabeModel.rings.length) {
-            setStatusMessage('RINGS UNALIGNED — Calibrate all 3 altitude rings within 3.5° first.');
+            setStatusMessage(`RINGS UNALIGNED — Calibrate all 3 altitude rings within ${tolDeg}° first.`);
+            return false;
+        }
+
+        if (apertureState.enabled && (!apertureState.isActive || !apertureState.isAligned)) {
+            const offsetPx = Number.isFinite(apertureState.distanceFromCentroid)
+                ? Math.round(apertureState.distanceFromCentroid)
+                : '--';
+            setStatusMessage(
+                `BEARING OUTSIDE APERTURE (${offsetPx}px / ${apertureState.radius}px) — Align bearings inside Dawn Aperture first.`
+            );
+            showHudFeedback('ALIGN DAWN APERTURE', GAME_CONFIG.colors.warnRed);
             return false;
         }
 
@@ -2831,7 +2918,6 @@
         }
 
         if (!thermalState.isSafe) {
-            const cfg = getLevelThermalConfig(gameState.currentLevel);
             const limit = cfg ? cfg.safeThreshold : 55;
             setStatusMessage(
                 `THERMAL OUT OF SAFE RANGE (${Math.round(thermalState.temperature)}°C > ${limit}°C) — Press [C] to cool chamber before locking!`
@@ -2842,6 +2928,12 @@
 
         thermalState.isLockConfirmed = true;
         thermalState.isConfirmHovered = false;
+
+        if (apertureState.enabled) {
+            apertureState.isConfirmed = true;
+            apertureState.status = APERTURE_STATUS.LOCKED;
+            apertureState.isConfirmHovered = false;
+        }
 
         if (!thermalState.hasAwardedLockScore) {
             thermalState.hasAwardedLockScore = true;
@@ -4023,15 +4115,15 @@
         }
 
         if ((key === 'e' || key === 'E' || key === 'Enter')) {
-            if (apertureState.enabled) {
-                event.preventDefault();
-                if (!event.repeat) {
-                    confirmApertureLock();
-                }
-            } else if (thermalState.enabled) {
+            if (thermalState.enabled) {
                 event.preventDefault();
                 if (!event.repeat) {
                     confirmThermalOpticalLock();
+                }
+            } else if (apertureState.enabled) {
+                event.preventDefault();
+                if (!event.repeat) {
+                    confirmApertureLock();
                 }
             }
         }
@@ -6383,10 +6475,11 @@
             return;
         }
 
-        const boxX = 1004;
-        const boxY = 208;
-        const boxW = 158;
-        const boxH = 122;
+        const compact = thermalState.enabled;
+        const boxX = compact ? 988 : 1004;
+        const boxY = compact ? 194 : 208;
+        const boxW = compact ? 174 : 158;
+        const boxH = compact ? 74 : 122;
         const { status, isActive, isAligned, isConfirmed, distanceFromCentroid, radius } = apertureState;
 
         const statusColor = isConfirmed || isAligned
@@ -6429,20 +6522,22 @@
             : isAligned
                 ? `Centered (${Math.round(distanceFromCentroid)}px/${radius}px)`
                 : !isActive
-                    ? 'Sealed: Align 3 Rings'
+                    ? (compact ? 'Sealed: Stabilize & Align' : 'Sealed: Align 3 Rings')
                     : Number.isFinite(distanceFromCentroid)
                         ? `Outside: ${Math.round(distanceFromCentroid)}px/${radius}px`
                         : 'Awaiting Convergence';
-        ctx.fillText(detail, boxX + 10, boxY + 42);
+        ctx.fillText(detail, boxX + 10, boxY + (compact ? 40 : 42));
 
         const alignRatio = isConfirmed || isAligned
             ? 1
             : isActive && Number.isFinite(distanceFromCentroid)
                 ? Math.max(0, Math.min(1, 1 - (distanceFromCentroid - radius) / 80))
                 : 0;
-        drawProgressBar(ctx, boxX + 10, boxY + 54, boxW - 20, 6, alignRatio, statusColor);
+        drawProgressBar(ctx, boxX + 10, boxY + (compact ? 52 : 54), boxW - 20, 6, alignRatio, statusColor);
 
-        if (isAligned && !isConfirmed && isGameplayActive() && !areControlsLocked()) {
+        if (compact) {
+            apertureState.confirmButtonRect = null;
+        } else if (isAligned && !isConfirmed && isGameplayActive() && !areControlsLocked()) {
             const btnRect = { x: boxX + 10, y: boxY + 76, width: boxW - 20, height: 30 };
             apertureState.confirmButtonRect = btnRect;
             const hovered = apertureState.isConfirmHovered;
@@ -6554,13 +6649,15 @@
             astrolabeModel.isPuzzleCompleted &&
             astrolabeModel.alignedCount === astrolabeModel.rings.length &&
             triangulationState.isTriangulated &&
+            (!apertureState.enabled || (apertureState.isActive && apertureState.isAligned)) &&
             isGameplayActive() &&
             !areControlsLocked();
 
+        const hasApertureCard = apertureState.enabled;
         const boxX = 988;
-        const boxY = 200;
+        const boxY = hasApertureCard ? 274 : 200;
         const boxW = 174;
-        const boxH = readyToConfirm ? 268 : 238;
+        const boxH = hasApertureCard ? 240 : (readyToConfirm ? 268 : 238);
 
         const statusColor =
             thermalState.status === THERMAL_STATUS.OVERHEATED ||
@@ -6689,9 +6786,9 @@
             thermalState.ventButtonRect = null;
         }
 
-        // Optional Confirm Lock button when Objective 3 conditions are satisfied
+        // Optional Confirm Lock button when Objective 3/4 conditions are satisfied
         if (readyToConfirm) {
-            const cRect = { x: boxX + 10, y: boxY + 214, width: boxW - 20, height: 28 };
+            const cRect = { x: boxX + 10, y: boxY + (hasApertureCard ? 208 : 214), width: boxW - 20, height: 26 };
             thermalState.confirmButtonRect = cRect;
             const cHovered = thermalState.isConfirmHovered;
 
@@ -6704,7 +6801,7 @@
             ctx.textAlign = 'center';
             ctx.font = '700 10.5px "Cascadia Code", "Consolas", monospace';
             ctx.fillStyle = cHovered ? GAME_CONFIG.colors.tungstenCore : GAME_CONFIG.colors.alignedGreen;
-            ctx.fillText('CONFIRM LOCK [E]', cRect.x + cRect.width * 0.5, cRect.y + 18);
+            ctx.fillText('CONFIRM LOCK [E]', cRect.x + cRect.width * 0.5, cRect.y + 17);
         } else {
             thermalState.confirmButtonRect = null;
             ctx.textAlign = 'left';
@@ -6714,12 +6811,14 @@
                 thermalState.isLockConfirmed
                     ? 'Thermal Lock Confirmed'
                     : !thermalState.isStabilized
-                        ? 'Hold <=55°C for 4.0s'
+                        ? `Hold <=${cfg.safeThreshold}°C for ${thermalState.requiredHoldSeconds.toFixed(1)}s`
                         : !astrolabeModel.isPuzzleCompleted
                             ? 'Step 2: Calibrate Rings'
-                            : !thermalState.isSafe
-                                ? 'Cool <=55°C to Lock'
-                                : 'Converge Bearings',
+                            : apertureState.enabled && !apertureState.isAligned
+                                ? 'Step 3: Align Aperture'
+                                : !thermalState.isSafe
+                                    ? `Cool <=${cfg.safeThreshold}°C to Lock`
+                                    : 'Converge Bearings',
                 boxX + 10,
                 boxY + 224
             );
@@ -7337,26 +7436,31 @@
         const canAdvance =
             gameState.currentLevel < GAME_CONFIG.totalLevels && isLevelUnlocked(nextLevel);
         const completedLevels = getCompletedLevelCount();
+        const isFinalVictory =
+            gameState.currentLevel === GAME_CONFIG.totalLevels &&
+            (levelManagerState.isCampaignCompleted || completedLevels === GAME_CONFIG.totalLevels);
 
         drawModalPanelShell(ctx, width, height, {
-            accentColor: GAME_CONFIG.colors.alignedGreen,
-            borderColor: 'rgba(61, 255, 158, 0.48)',
+            accentColor: isFinalVictory ? GAME_CONFIG.colors.tungstenGold : GAME_CONFIG.colors.alignedGreen,
+            borderColor: isFinalVictory ? 'rgba(255, 190, 77, 0.58)' : 'rgba(61, 255, 158, 0.48)',
             eyebrow: canAdvance
                 ? `OPTICAL CHAMBER CALIBRATION COMPLETE // LEVEL ${nextLevel} UNLOCKED`
-                : `ALL ${GAME_CONFIG.totalLevels} OPTICAL SECTORS CALIBRATED`,
-            title: 'VICTORY',
+                : `CAMPAIGN COMPLETE // ALL ${GAME_CONFIG.totalLevels} SECTORS CALIBRATED`,
+            title: isFinalVictory ? 'DAWN APEX MASTERED' : 'VICTORY',
             subtitle: `LVL ${gameState.currentLevel} (${puzzleCfg.difficulty.toUpperCase()}) // ${puzzleCfg.name.toUpperCase()}`,
             rows: [
                 ['FINAL SCORE', String(gameState.score), GAME_CONFIG.colors.tungstenGold],
                 ['TIME REMAINING', formatTime(gameState.remainingTime), GAME_CONFIG.colors.cyan],
                 ['LIVES REMAINING', `${gameState.lives}/${GAME_CONFIG.maxLives}`, GAME_CONFIG.colors.alignedGreen],
                 ['TARGETS COMPLETED', `${missionState.completedCount}/${missionState.totalCount}`, GAME_CONFIG.colors.alignedGreen],
-                ['LEVELS COMPLETED', `${completedLevels}/${GAME_CONFIG.totalLevels}`, GAME_CONFIG.colors.cyan]
+                ['CAMPAIGN PROGRESS', `${completedLevels}/${GAME_CONFIG.totalLevels}`, GAME_CONFIG.colors.cyan]
             ],
             nextButtonLabel: canAdvance ? `NEXT LEVEL (${nextLevel})` : null,
             hintText: canAdvance
                 ? `Press R to restart Level ${gameState.currentLevel} or click NEXT LEVEL (${nextLevel})`
-                : 'Press R to replay current level'
+                : isFinalVictory
+                    ? 'All 7 sectors mastered! Press R to replay Dawn Apex'
+                    : 'Press R to replay current level'
         });
     }
 
