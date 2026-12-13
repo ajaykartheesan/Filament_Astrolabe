@@ -263,6 +263,60 @@
                 description: 'Align altitude rings & converge star bearings',
                 initialStatus: OBJECTIVE_STATUS.ACTIVE
             })
+        ]),
+        2: Object.freeze([
+            Object.freeze({
+                id: 'identify_target_l2',
+                type: 'TARGET_DETECTION',
+                title: 'Triangulate Sector II Target',
+                description: 'Calibrate all 3 altitude rings & lock star bearings',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            })
+        ]),
+        3: Object.freeze([
+            Object.freeze({
+                id: 'identify_target_l3',
+                type: 'TARGET_DETECTION',
+                title: 'Triangulate Sector III Target',
+                description: 'Converge all 3 star bearings within optical tolerance',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            })
+        ]),
+        4: Object.freeze([
+            Object.freeze({
+                id: 'identify_target_l4',
+                type: 'TARGET_DETECTION',
+                title: 'Triangulate Sector IV Target',
+                description: 'Align rings while managing EMP surges & anodes',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            })
+        ]),
+        5: Object.freeze([
+            Object.freeze({
+                id: 'identify_target_l5',
+                type: 'TARGET_DETECTION',
+                title: 'Triangulate Sector V Target',
+                description: 'Lock celestial coordinates before dawn timer expires',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            })
+        ]),
+        6: Object.freeze([
+            Object.freeze({
+                id: 'identify_target_l6',
+                type: 'TARGET_DETECTION',
+                title: 'Triangulate Sector VI Target',
+                description: 'Synchronize altitude rings & isolate target locus',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            })
+        ]),
+        7: Object.freeze([
+            Object.freeze({
+                id: 'identify_target_l7',
+                type: 'TARGET_DETECTION',
+                title: 'Triangulate Dawn Apex Target',
+                description: 'Complete final triangulation before solar saturation',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            })
         ])
     });
 
@@ -875,6 +929,28 @@
     }
 
     /**
+     * Returns true strictly when gameplay simulation and player calibration are active.
+     * @returns {boolean}
+     */
+    function isGameplayActive() {
+        return (
+            gameState.gameStatus === GAME_STATUS.PLAYING &&
+            !gameState.isPaused &&
+            !gameState.isGameOver &&
+            !gameState.isVictory &&
+            !timerState.hasTimedOut
+        );
+    }
+
+    /**
+     * Returns true once the current level challenge has been validated or target locked.
+     * @returns {boolean}
+     */
+    function isChallengeConcluded() {
+        return Boolean(challengeValidationState.hasCompletedOnce || missionState.targetDetected);
+    }
+
+    /**
      * Transitions the game from READY (or LEVEL_COMPLETED) into PLAYING.
      * Prevents starting an already running, finished, or invalid state.
      * @returns {boolean} True if started successfully.
@@ -922,6 +998,7 @@
 
         gameState.gameStatus = GAME_STATUS.PAUSED;
         gameState.isPaused = true;
+        resetInputState();
 
         syncHud();
         setStatusMessage(`Session paused on Level ${gameState.currentLevel}.`);
@@ -958,7 +1035,7 @@
         resetInputState();
         syncHud();
         setStatusMessage(
-            `Vacuum chamber stabilized. Astrolabe baseline initialized for Level ${gameState.currentLevel}. Active Ring ${astrolabeModel.selectedRingIndex + 1}/${astrolabeModel.rings.length}.`
+            `Vacuum chamber stabilized. Level ${gameState.currentLevel} ready — press SPACE to begin calibration.`
         );
         render();
     }
@@ -989,7 +1066,7 @@
         resetInputState();
         syncHud();
         setStatusMessage(
-            `Level ${gameState.currentLevel} reset. Objective active: ${missionState.objectives[0] ? missionState.objectives[0].title : 'Identify Celestial Target'}.`
+            `Level ${gameState.currentLevel} reset. Press SPACE to begin — Objective: ${missionState.objectives[0] ? missionState.objectives[0].title : 'Identify Celestial Target'}.`
         );
         render();
     }
@@ -1079,6 +1156,16 @@
             return gameState.score;
         }
 
+        if (
+            points > 0 &&
+            (gameState.gameStatus === GAME_STATUS.READY ||
+                gameState.gameStatus === GAME_STATUS.LEVEL_COMPLETED ||
+                gameState.isVictory ||
+                gameState.isGameOver)
+        ) {
+            return gameState.score;
+        }
+
         gameState.score = Math.max(0, Math.round(gameState.score + points));
         playerStats.totalScore = gameState.score;
         syncHud();
@@ -1091,7 +1178,13 @@
      * @returns {number} Updated lives count.
      */
     function updateLives(amount) {
-        if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+        if (
+            typeof amount !== 'number' ||
+            !Number.isFinite(amount) ||
+            gameState.isGameOver ||
+            gameState.isVictory ||
+            timerState.hasTimedOut
+        ) {
             return gameState.lives;
         }
 
@@ -1103,6 +1196,7 @@
             gameState.isPaused = false;
             gameState.isGameOver = true;
             gameState.isVictory = false;
+            resetInputState();
             updateObjectives();
             validateChallenge();
             recordFailedAttempt();
@@ -1421,9 +1515,8 @@
         if (
             ring.isAligned &&
             !ring.hasAwardedAlignmentScore &&
-            !gameState.isPaused &&
-            !gameState.isGameOver &&
-            !gameState.isVictory
+            isGameplayActive() &&
+            !isChallengeConcluded()
         ) {
             ring.hasAwardedAlignmentScore = true;
             recordStat('totalRingAlignments', 1);
@@ -1438,8 +1531,8 @@
     }
 
     /**
-     * Handles one-time ring alignment completion without prematurely completing the full level,
-     * preserving the architecture for triangulation and later objectives.
+     * Handles ring alignment milestone by stopping automatic drift on aligned rings
+     * while preserving fine manual adjustment until target triangulation completes.
      */
     function handleAstrolabeAligned() {
         if (astrolabeModel.isPuzzleCompleted) {
@@ -1447,21 +1540,20 @@
         }
 
         astrolabeModel.isPuzzleCompleted = true;
-        resetInputState();
 
         for (let i = 0; i < astrolabeModel.rings.length; i += 1) {
-            astrolabeModel.rings[i].isLocked = true;
+            astrolabeModel.rings[i].manualControl = true;
         }
 
         syncHud();
         setStatusMessage(
-            `ASTROLABE ALIGNED — All ${astrolabeModel.rings.length}/${astrolabeModel.rings.length} rings calibrated! Press R to reset.`
+            `ASTROLABE ALIGNED — All ${astrolabeModel.rings.length}/${astrolabeModel.rings.length} rings calibrated! Converge bearings to lock target.`
         );
     }
 
     /**
      * Checks alignment across all altitude rings, updates aligned count, and triggers
-     * one-time completion when all rings align simultaneously.
+     * one-time completion notice when all rings align simultaneously.
      * @returns {boolean} True when all rings are aligned.
      */
     function checkAllRingsAligned() {
@@ -1470,7 +1562,7 @@
             return false;
         }
 
-        if (astrolabeModel.isPuzzleCompleted) {
+        if (isChallengeConcluded()) {
             return true;
         }
 
@@ -1483,15 +1575,15 @@
 
         const previousAligned = astrolabeModel.alignedCount;
         astrolabeModel.alignedCount = alignedCount;
-        gameState.targetsCompleted = alignedCount;
-        gameState.totalTargets = rings.length;
 
         if (alignedCount === rings.length) {
             handleAstrolabeAligned();
             return true;
         }
 
-        if (alignedCount !== previousAligned) {
+        astrolabeModel.isPuzzleCompleted = false;
+
+        if (alignedCount !== previousAligned && isGameplayActive()) {
             setStatusMessage(
                 `Ring alignment progress: ${alignedCount}/${rings.length} calibrated.`
             );
@@ -1554,6 +1646,11 @@
         const height = GAME_CONFIG.logicalHeight;
         const metrics = getEnvironmentMetrics(width, height);
         const target = triangulationState.targetPoint;
+        if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.y)) {
+            triangulationState.establishedCount = 0;
+            return;
+        }
+
         const stars = triangulationState.stars;
         const rays = triangulationState.rays;
         const rings = astrolabeModel.rings;
@@ -1660,6 +1757,21 @@
 
         const rays = triangulationState.rays;
         const target = triangulationState.targetPoint;
+        if (
+            !target ||
+            !Number.isFinite(target.x) ||
+            !Number.isFinite(target.y) ||
+            !Array.isArray(rays) ||
+            rays.length === 0
+        ) {
+            triangulationState.intersections = [];
+            triangulationState.convergenceCentroid = null;
+            triangulationState.isConverging = false;
+            triangulationState.isIncorrectConvergence = false;
+            triangulationState.isTriangulated = false;
+            return false;
+        }
+
         const intersections = [];
 
         for (let i = 0; i < rays.length; i += 1) {
@@ -1703,8 +1815,8 @@
             triangulationState.isIncorrectConvergence =
                 !isSuccess && distToTarget > GAME_CONFIG.triangulationWarnPx;
 
-            if (isSuccess && !wasTriangulated) {
-                if (!triangulationState.hasAwardedTriangulationScore) {
+            if (isSuccess && !wasTriangulated && isGameplayActive()) {
+                if (!triangulationState.hasAwardedTriangulationScore && !isChallengeConcluded()) {
                     triangulationState.hasAwardedTriangulationScore = true;
                     recordStat('successfulTriangulations', 1);
                     updateScore(GAME_CONFIG.scoring.triangulationPoints);
@@ -1736,8 +1848,9 @@
      * @param {number} level
      */
     function initializeObjectives(level) {
+        const resolvedLevel = isValidLevel(level) ? level : GAME_CONFIG.initialLevel;
         const presetList =
-            LEVEL_OBJECTIVE_PRESETS[level] || LEVEL_OBJECTIVE_PRESETS[GAME_CONFIG.initialLevel];
+            LEVEL_OBJECTIVE_PRESETS[resolvedLevel] || LEVEL_OBJECTIVE_PRESETS[GAME_CONFIG.initialLevel];
 
         missionState.objectives = presetList.map((item) => ({
             id: item.id,
@@ -1768,12 +1881,7 @@
             return true;
         }
 
-        if (
-            gameState.isPaused ||
-            gameState.gameStatus === GAME_STATUS.PAUSED ||
-            gameState.isGameOver ||
-            gameState.isVictory
-        ) {
+        if (!isGameplayActive()) {
             return false;
         }
 
@@ -1918,14 +2026,7 @@
             return;
         }
 
-        if (
-            gameState.gameStatus !== GAME_STATUS.PLAYING ||
-            gameState.isPaused ||
-            gameState.isGameOver ||
-            gameState.isVictory ||
-            astrolabeModel.isPuzzleCompleted ||
-            missionState.targetDetected
-        ) {
+        if (!isGameplayActive() || isChallengeConcluded()) {
             return;
         }
 
@@ -2049,14 +2150,7 @@
             return;
         }
 
-        if (
-            gameState.gameStatus !== GAME_STATUS.PLAYING ||
-            gameState.isPaused ||
-            gameState.isGameOver ||
-            gameState.isVictory ||
-            astrolabeModel.isPuzzleCompleted ||
-            missionState.targetDetected
-        ) {
+        if (!isGameplayActive() || isChallengeConcluded()) {
             return;
         }
 
@@ -2249,13 +2343,9 @@
         anodeHazardState.nearCriticalAnode = null;
 
         if (
-            gameState.gameStatus !== GAME_STATUS.PLAYING ||
-            gameState.isPaused ||
-            gameState.isGameOver ||
-            gameState.isVictory ||
+            !isGameplayActive() ||
             gameState.gameStatus === GAME_STATUS.LEVEL_COMPLETED ||
-            astrolabeModel.isPuzzleCompleted ||
-            missionState.targetDetected
+            isChallengeConcluded()
         ) {
             return;
         }
@@ -2374,6 +2464,10 @@
         challengeValidationState.hasCompletedOnce = true;
         challengeValidationState.isValid = true;
         challengeValidationState.statusLabel = 'CHALLENGE VALIDATED';
+        resetInputState();
+        for (let i = 0; i < astrolabeModel.rings.length; i += 1) {
+            astrolabeModel.rings[i].isLocked = true;
+        }
 
         let totalBonus = 0;
         if (!challengeValidationState.hasAwardedEfficiencyBonus) {
@@ -2427,6 +2521,10 @@
             return { ...challengeValidationState };
         }
 
+        if (!isGameplayActive()) {
+            return { ...challengeValidationState };
+        }
+
         const rings = astrolabeModel.rings;
         const rays = triangulationState.rays;
         const target = triangulationState.targetPoint;
@@ -2453,6 +2551,8 @@
             Boolean(
                 missionState.detectedPosition &&
                 target &&
+                Number.isFinite(target.x) &&
+                Number.isFinite(target.y) &&
                 Number.isFinite(missionState.detectedPosition.x) &&
                 Number.isFinite(missionState.detectedPosition.y) &&
                 Math.hypot(
@@ -2525,12 +2625,9 @@
         }
 
         if (
-            areControlsLocked() ||
-            astrolabeModel.isPuzzleCompleted ||
-            gameState.isPaused ||
-            gameState.gameStatus === GAME_STATUS.PAUSED ||
-            gameState.isGameOver ||
-            gameState.isVictory
+            !isGameplayActive() ||
+            isChallengeConcluded() ||
+            areControlsLocked()
         ) {
             return false;
         }
@@ -2653,6 +2750,12 @@
 
         if (key === 'ArrowLeft') {
             event.preventDefault();
+            if (!isGameplayActive() || isChallengeConcluded()) {
+                if (!event.repeat && gameState.gameStatus === GAME_STATUS.READY) {
+                    setStatusMessage('Session on standby. Press SPACE to start before rotating rings.');
+                }
+                return;
+            }
             if (areControlsLocked()) {
                 if (!event.repeat) {
                     setStatusMessage('SYSTEM LOCKED — EMP active. Ring rotation disabled.');
@@ -2665,6 +2768,12 @@
 
         if (key === 'ArrowRight') {
             event.preventDefault();
+            if (!isGameplayActive() || isChallengeConcluded()) {
+                if (!event.repeat && gameState.gameStatus === GAME_STATUS.READY) {
+                    setStatusMessage('Session on standby. Press SPACE to start before rotating rings.');
+                }
+                return;
+            }
             if (areControlsLocked()) {
                 if (!event.repeat) {
                     setStatusMessage('SYSTEM LOCKED — EMP active. Ring rotation disabled.');
@@ -2678,6 +2787,12 @@
         if (key === 'ArrowUp') {
             event.preventDefault();
             if (!event.repeat) {
+                if (!isGameplayActive() || isChallengeConcluded()) {
+                    if (gameState.gameStatus === GAME_STATUS.READY) {
+                        setStatusMessage('Session on standby. Press SPACE to start before calibrating rings.');
+                    }
+                    return;
+                }
                 if (areControlsLocked()) {
                     setStatusMessage('SYSTEM LOCKED — EMP active. Ring selection disabled.');
                 } else {
@@ -2690,6 +2805,12 @@
         if (key === 'ArrowDown') {
             event.preventDefault();
             if (!event.repeat) {
+                if (!isGameplayActive() || isChallengeConcluded()) {
+                    if (gameState.gameStatus === GAME_STATUS.READY) {
+                        setStatusMessage('Session on standby. Press SPACE to start before calibrating rings.');
+                    }
+                    return;
+                }
                 if (areControlsLocked()) {
                     setStatusMessage('SYSTEM LOCKED — EMP active. Ring selection disabled.');
                 } else {
@@ -2749,21 +2870,19 @@
             return;
         }
 
+        if (!isGameplayActive() || isChallengeConcluded()) {
+            if (gameState.gameStatus === GAME_STATUS.READY) {
+                setStatusMessage('Session on standby. Press SPACE to start before calibrating rings.');
+            }
+            return;
+        }
+
         if (areControlsLocked()) {
             setStatusMessage('SYSTEM LOCKED — EMP active. Ring controls temporarily disabled.');
             return;
         }
 
         selectRing(hitRingIndex);
-
-        if (
-            gameState.isPaused ||
-            gameState.gameStatus === GAME_STATUS.PAUSED ||
-            gameState.isGameOver ||
-            gameState.isVictory
-        ) {
-            return;
-        }
 
         inputState.isDragging = true;
         inputState.dragRingIndex = hitRingIndex;
@@ -2800,13 +2919,7 @@
             return;
         }
 
-        if (
-            areControlsLocked() ||
-            gameState.isPaused ||
-            gameState.gameStatus === GAME_STATUS.PAUSED ||
-            gameState.isGameOver ||
-            gameState.isVictory
-        ) {
+        if (!isGameplayActive() || isChallengeConcluded() || areControlsLocked()) {
             handleMouseUp();
             return;
         }
@@ -4556,6 +4669,10 @@
         drawTriangulationFeedback(ctx, glowIntensity);
         drawTargetDetectionEffects(ctx, glowIntensity);
 
+        if (timerState.hasTimedOut || gameState.isGameOver || empState.status !== EMP_STATUS.INACTIVE) {
+            return;
+        }
+
         if (challengeValidationState.isValid) {
             ctx.save();
             ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
@@ -4724,6 +4841,15 @@
             ctx.shadowBlur = 10;
             ctx.fillText('DAWN EXPIRED — TIME LIMIT REACHED (PRESS R TO RESET)', width * 0.5, 109);
             ctx.restore();
+        } else if (gameState.isGameOver) {
+            ctx.save();
+            ctx.font = '700 13px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.warnRed;
+            ctx.shadowColor = GAME_CONFIG.colors.warnRed;
+            ctx.shadowBlur = 10;
+            ctx.fillText('CHAMBER FAILURE — GAME OVER (PRESS R TO RESET)', width * 0.5, 109);
+            ctx.restore();
         }
 
         const totalStars = triangulationState.rays.length;
@@ -4861,7 +4987,7 @@
      * @param {number} glowIntensity
      */
     function drawEmpEffects(ctx, width, height, glowIntensity) {
-        if (!ctx || empState.status === EMP_STATUS.INACTIVE) {
+        if (!ctx || empState.status === EMP_STATUS.INACTIVE || gameState.isGameOver || timerState.hasTimedOut) {
             return;
         }
 
@@ -5327,12 +5453,9 @@
         }
 
         if (
-            areControlsLocked() ||
-            astrolabeModel.isPuzzleCompleted ||
-            gameState.isPaused ||
-            gameState.gameStatus === GAME_STATUS.PAUSED ||
-            gameState.gameStatus === GAME_STATUS.GAME_OVER ||
-            gameState.gameStatus === GAME_STATUS.VICTORY
+            !isGameplayActive() ||
+            isChallengeConcluded() ||
+            areControlsLocked()
         ) {
             return;
         }
@@ -5340,6 +5463,10 @@
         const keyDir = (inputState.keysPressed.right ? 1 : 0) - (inputState.keysPressed.left ? 1 : 0);
         if (keyDir !== 0) {
             rotateSelectedRing(keyDir * GAME_CONFIG.manualRotationSpeed * deltaTime);
+        }
+
+        if (astrolabeModel.isPuzzleCompleted) {
+            return;
         }
 
         const isManualActive = inputState.isDragging || keyDir !== 0;
@@ -5373,14 +5500,7 @@
             hudFeedback.timer = Math.max(0, hudFeedback.timer - deltaSeconds);
         }
 
-        if (
-            !gameState.isPaused &&
-            !timerState.hasTimedOut &&
-            gameState.gameStatus !== GAME_STATUS.PAUSED &&
-            gameState.gameStatus !== GAME_STATUS.LEVEL_COMPLETED &&
-            gameState.gameStatus !== GAME_STATUS.GAME_OVER &&
-            gameState.gameStatus !== GAME_STATUS.VICTORY
-        ) {
+        if (isGameplayActive()) {
             missionState.scanPhase += deltaSeconds * 0.9;
             updateEmpState(deltaSeconds);
             updateAnodeHazards(deltaSeconds);
