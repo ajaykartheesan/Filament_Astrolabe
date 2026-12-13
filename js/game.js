@@ -30,6 +30,8 @@
         initialTargets: 3,
         initialSelectedRing: 0,
         manualRotationSpeed: 1.8,
+        alignmentToleranceDeg: 5,
+        alignmentToleranceRad: (5 * Math.PI) / 180,
         logicalWidth: 1200,
         logicalHeight: 700,
         minorGridStep: 40,
@@ -51,6 +53,8 @@
             tungstenGold: '#ffbe4d',
             tungstenCore: '#ffe6a8',
             tungstenDim: 'rgba(255, 190, 77, 0.3)',
+            alignedGreen: '#3dff9e',
+            alignedGlow: 'rgba(61, 255, 158, 0.38)',
             textPrimary: '#edf6ff',
             textMuted: '#89a4c2',
             textLabel: 'rgba(137, 164, 194, 0.62)'
@@ -142,6 +146,20 @@
     }
 
     /**
+     * Configurable puzzle presets per level (target angles in radians and tolerance).
+     * Stored separately from active ring angles so levels remain data-driven.
+     */
+    const LEVEL_PUZZLE_CONFIGS = Object.freeze({
+        1: Object.freeze({ targetAngles: Object.freeze([Math.PI / 3, (4 * Math.PI) / 3, (5 * Math.PI) / 3]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
+        2: Object.freeze({ targetAngles: Object.freeze([Math.PI / 2, (7 * Math.PI) / 6, (7 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
+        3: Object.freeze({ targetAngles: Object.freeze([(2 * Math.PI) / 3, (5 * Math.PI) / 4, Math.PI / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
+        4: Object.freeze({ targetAngles: Object.freeze([(5 * Math.PI) / 6, Math.PI / 3, (3 * Math.PI) / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
+        5: Object.freeze({ targetAngles: Object.freeze([(7 * Math.PI) / 6, (5 * Math.PI) / 3, Math.PI / 6]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
+        6: Object.freeze({ targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
+        7: Object.freeze({ targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad })
+    });
+
+    /**
      * Structured astrolabe instrument model (decoupled from gameState and rendering).
      * Ready for independent ring rotation, interaction, alignment, and triangulation.
      */
@@ -153,6 +171,8 @@
         cachedWidth: 0,
         cachedHeight: 0,
         selectedRingIndex: GAME_CONFIG.initialSelectedRing,
+        alignedCount: 0,
+        isPuzzleCompleted: false,
         rings: ASTROLABE_RING_BLUEPRINTS.map((spec, index) => ({
             id: spec.id,
             label: spec.label,
@@ -166,8 +186,9 @@
             angle: spec.initialAngle,
             rotationSpeed: spec.rotationSpeed,
             direction: spec.direction,
-            targetAngle: 0,
-            tolerance: 0.08,
+            targetAngle: LEVEL_PUZZLE_CONFIGS[1].targetAngles[index],
+            tolerance: LEVEL_PUZZLE_CONFIGS[1].toleranceRad,
+            manualControl: false,
             isSelected: index === GAME_CONFIG.initialSelectedRing,
             isAligned: false,
             isLocked: false
@@ -237,6 +258,34 @@
     }
 
     /**
+     * Computes the shortest unsigned angular difference in [0, π] between two angles,
+     * handling wrap-around cleanly across 0 and 2π (0° and 360°).
+     * @param {number} angleA
+     * @param {number} angleB
+     * @returns {number}
+     */
+    function getAngularDifference(angleA, angleB) {
+        if (
+            typeof angleA !== 'number' ||
+            !Number.isFinite(angleA) ||
+            typeof angleB !== 'number' ||
+            !Number.isFinite(angleB)
+        ) {
+            return Math.PI;
+        }
+
+        const normA = normalizeAngle(angleA);
+        const normB = normalizeAngle(angleB);
+        let diff = Math.abs(normA - normB);
+
+        if (diff > Math.PI) {
+            diff = TWO_PI - diff;
+        }
+
+        return diff;
+    }
+
+    /**
      * Formats seconds into MM:SS for HUD and Canvas telemetry.
      * @param {number} totalSeconds
      * @returns {string}
@@ -303,10 +352,31 @@
     }
 
     /**
+     * Applies configurable target angles and tolerance for the specified level.
+     * @param {number} level
+     */
+    function applyLevelPuzzleConfig(level) {
+        const puzzle = LEVEL_PUZZLE_CONFIGS[level] || LEVEL_PUZZLE_CONFIGS[GAME_CONFIG.initialLevel];
+        const rings = astrolabeModel.rings;
+
+        for (let i = 0; i < rings.length; i += 1) {
+            const target = puzzle.targetAngles[i];
+            rings[i].targetAngle = typeof target === 'number' && Number.isFinite(target)
+                ? normalizeAngle(target)
+                : 0;
+            rings[i].tolerance = typeof puzzle.toleranceRad === 'number' && puzzle.toleranceRad > 0
+                ? puzzle.toleranceRad
+                : GAME_CONFIG.alignmentToleranceRad;
+        }
+    }
+
+    /**
      * Resets astrolabe ring rotation and alignment flags to configured baseline values.
      */
     function resetAstrolabeModel() {
         astrolabeModel.selectedRingIndex = GAME_CONFIG.initialSelectedRing;
+        astrolabeModel.alignedCount = 0;
+        astrolabeModel.isPuzzleCompleted = false;
 
         for (let i = 0; i < astrolabeModel.rings.length; i += 1) {
             const ring = astrolabeModel.rings[i];
@@ -314,11 +384,13 @@
             ring.angle = spec.initialAngle;
             ring.rotationSpeed = spec.rotationSpeed;
             ring.direction = spec.direction;
-            ring.targetAngle = 0;
+            ring.manualControl = false;
             ring.isSelected = i === astrolabeModel.selectedRingIndex;
             ring.isAligned = false;
             ring.isLocked = false;
         }
+
+        applyLevelPuzzleConfig(gameState.currentLevel);
     }
 
     /**
@@ -349,7 +421,7 @@
         gameState.isGameOver = false;
         gameState.isVictory = false;
         gameState.targetsCompleted = 0;
-        gameState.totalTargets = GAME_CONFIG.initialTargets;
+        gameState.totalTargets = astrolabeModel.rings.length;
         resetAstrolabeModel();
     }
 
@@ -624,6 +696,104 @@
     }
 
     /* ======================================================================
+       RING ALIGNMENT DETECTION & VALIDATION
+       ====================================================================== */
+
+    /**
+     * Evaluates whether a single altitude ring is within angular tolerance of its target.
+     * Handles invalid or missing ring data safely without snapping ring angles.
+     * @param {Object} ring
+     * @returns {boolean}
+     */
+    function checkRingAlignment(ring) {
+        if (
+            !ring ||
+            typeof ring.angle !== 'number' ||
+            !Number.isFinite(ring.angle) ||
+            typeof ring.targetAngle !== 'number' ||
+            !Number.isFinite(ring.targetAngle)
+        ) {
+            return false;
+        }
+
+        const tolerance =
+            typeof ring.tolerance === 'number' && Number.isFinite(ring.tolerance) && ring.tolerance > 0
+                ? ring.tolerance
+                : GAME_CONFIG.alignmentToleranceRad;
+
+        const diff = getAngularDifference(ring.angle, ring.targetAngle);
+        ring.isAligned = diff <= tolerance;
+        return ring.isAligned;
+    }
+
+    /**
+     * Handles one-time puzzle completion when all altitude rings are aligned simultaneously.
+     */
+    function handleAstrolabeAligned() {
+        if (astrolabeModel.isPuzzleCompleted) {
+            return;
+        }
+
+        astrolabeModel.isPuzzleCompleted = true;
+        resetInputState();
+
+        for (let i = 0; i < astrolabeModel.rings.length; i += 1) {
+            astrolabeModel.rings[i].isLocked = true;
+        }
+
+        if (!gameState.isGameOver && !gameState.isVictory) {
+            gameState.gameStatus = GAME_STATUS.LEVEL_COMPLETED;
+            gameState.isPaused = false;
+        }
+
+        syncHud();
+        setStatusMessage(
+            `ASTROLABE ALIGNED — All ${astrolabeModel.rings.length}/${astrolabeModel.rings.length} rings calibrated! Press R to reset.`
+        );
+    }
+
+    /**
+     * Checks alignment across all altitude rings, updates aligned count, and triggers
+     * one-time completion when all rings align simultaneously.
+     * @returns {boolean} True when all rings are aligned.
+     */
+    function checkAllRingsAligned() {
+        const rings = astrolabeModel.rings;
+        if (!Array.isArray(rings) || rings.length === 0) {
+            return false;
+        }
+
+        if (astrolabeModel.isPuzzleCompleted) {
+            return true;
+        }
+
+        let alignedCount = 0;
+        for (let i = 0; i < rings.length; i += 1) {
+            if (checkRingAlignment(rings[i])) {
+                alignedCount += 1;
+            }
+        }
+
+        const previousAligned = astrolabeModel.alignedCount;
+        astrolabeModel.alignedCount = alignedCount;
+        gameState.targetsCompleted = alignedCount;
+        gameState.totalTargets = rings.length;
+
+        if (alignedCount === rings.length) {
+            handleAstrolabeAligned();
+            return true;
+        }
+
+        if (alignedCount !== previousAligned) {
+            setStatusMessage(
+                `Ring alignment progress: ${alignedCount}/${rings.length} calibrated.`
+            );
+        }
+
+        return false;
+    }
+
+    /* ======================================================================
        RING SELECTION & INPUT MANAGEMENT (KEYBOARD & MOUSE)
        ====================================================================== */
 
@@ -664,6 +834,7 @@
         }
 
         if (
+            astrolabeModel.isPuzzleCompleted ||
             gameState.isPaused ||
             gameState.gameStatus === GAME_STATUS.PAUSED ||
             gameState.isGameOver ||
@@ -677,7 +848,9 @@
             return false;
         }
 
+        ring.manualControl = true;
         ring.angle = normalizeAngle(ring.angle + deltaAngle);
+        checkAllRingsAligned();
         return true;
     }
 
@@ -1245,9 +1418,9 @@
 
         // Top & bottom subtle telemetry console backing strips (left/right edges)
         ctx.fillStyle = 'rgba(5, 12, 24, 0.62)';
-        ctx.fillRect(m.margin + 8, m.margin + 8, 218, 98);
+        ctx.fillRect(m.margin + 8, m.margin + 8, 224, 122);
         ctx.strokeStyle = 'rgba(56, 232, 255, 0.14)';
-        ctx.strokeRect(m.margin + 8, m.margin + 8, 218, 98);
+        ctx.strokeRect(m.margin + 8, m.margin + 8, 224, 122);
 
         ctx.fillRect(width - m.margin - 208, m.margin + 8, 200, 56);
         ctx.strokeRect(width - m.margin - 208, m.margin + 8, 200, 56);
@@ -1845,8 +2018,32 @@
             ctx.arc(0, 0, ring.radius, 0, TWO_PI);
             ctx.stroke();
 
-            // Outer & inner luminous edge highlights (intensified in cyan when ring is selected)
-            if (ring.isSelected) {
+            // Outer & inner luminous edge highlights (green when aligned, cyan when selected)
+            if (ring.isAligned) {
+                ctx.strokeStyle = GAME_CONFIG.colors.alignedGreen;
+                ctx.lineWidth = 2.4;
+                ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+                ctx.shadowBlur = 9 + glowIntensity * 4;
+                ctx.beginPath();
+                ctx.arc(0, 0, outerEdge + 1.5, 0, TWO_PI);
+                ctx.stroke();
+
+                ctx.lineWidth = 1.8;
+                ctx.beginPath();
+                ctx.arc(0, 0, innerEdge - 1.5, 0, TWO_PI);
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+
+                if (ring.isSelected) {
+                    ctx.strokeStyle = GAME_CONFIG.colors.cyan;
+                    ctx.lineWidth = 1.2;
+                    ctx.setLineDash([6, 6]);
+                    ctx.beginPath();
+                    ctx.arc(0, 0, outerEdge + 4, 0, TWO_PI);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+                }
+            } else if (ring.isSelected) {
                 ctx.strokeStyle = GAME_CONFIG.colors.cyan;
                 ctx.lineWidth = 2.2;
                 ctx.shadowColor = GAME_CONFIG.colors.cyan;
@@ -1902,24 +2099,99 @@
             const notchAngle = ring.pointerOffset;
             const notchX = Math.cos(notchAngle) * ring.radius;
             const notchY = Math.sin(notchAngle) * ring.radius;
+            const notchColor = ring.isAligned ? GAME_CONFIG.colors.alignedGreen : ring.accentColor;
 
             ctx.save();
             ctx.translate(notchX, notchY);
             ctx.rotate(notchAngle);
 
             ctx.fillStyle = '#081326';
-            ctx.strokeStyle = ring.accentColor;
-            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = notchColor;
+            ctx.lineWidth = 1.6;
             ctx.fillRect(-halfBand - 3, -5, ring.thickness + 6, 10);
             ctx.strokeRect(-halfBand - 3, -5, ring.thickness + 6, 10);
 
-            ctx.fillStyle = ring.accentColor;
-            ctx.shadowColor = ring.accentColor;
+            ctx.fillStyle = notchColor;
+            ctx.shadowColor = notchColor;
             ctx.shadowBlur = 5 + glowIntensity * 3;
             ctx.beginPath();
-            ctx.arc(0, 0, 2.2, 0, TWO_PI);
+            ctx.arc(0, 0, ring.isAligned ? 2.8 : 2.2, 0, TWO_PI);
             ctx.fill();
             ctx.restore();
+
+            ctx.restore();
+        }
+    }
+
+    /**
+     * Draws stationary target alignment gates on each ring's orbit in tungsten gold and cyan
+     * (turning green when that ring's bearing notch enters alignment tolerance).
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} centerX
+     * @param {number} centerY
+     * @param {Array<Object>} rings
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawTargetIndicators(ctx, centerX, centerY, rings, glowIntensity) {
+        if (!ctx || !Array.isArray(rings)) {
+            return;
+        }
+
+        for (let i = 0; i < rings.length; i += 1) {
+            const ring = rings[i];
+            if (typeof ring.targetAngle !== 'number' || !Number.isFinite(ring.targetAngle)) {
+                continue;
+            }
+
+            const targetWorldAngle = normalizeAngle(ring.targetAngle + ring.pointerOffset);
+            const halfBand = ring.thickness * 0.5 + 5;
+            const innerR = ring.radius - halfBand;
+            const outerR = ring.radius + halfBand;
+            const gateSpan = 0.085;
+            const primaryColor = ring.isAligned
+                ? GAME_CONFIG.colors.alignedGreen
+                : GAME_CONFIG.colors.tungstenGold;
+            const secondaryColor = ring.isAligned
+                ? GAME_CONFIG.colors.alignedGreen
+                : GAME_CONFIG.colors.cyan;
+
+            ctx.save();
+            ctx.translate(centerX, centerY);
+            ctx.rotate(targetWorldAngle);
+
+            // Outer & inner target gate brackets flanking the ring
+            ctx.strokeStyle = primaryColor;
+            ctx.lineWidth = 2;
+            ctx.shadowColor = primaryColor;
+            ctx.shadowBlur = ring.isAligned ? 10 : 6 + glowIntensity * 3;
+
+            ctx.beginPath();
+            ctx.arc(0, 0, outerR, -gateSpan, gateSpan);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(0, 0, innerR, -gateSpan, gateSpan);
+            ctx.stroke();
+
+            // Side guide ticks in cyan (or green when locked)
+            ctx.strokeStyle = secondaryColor;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(innerR, -halfBand * 0.65);
+            ctx.lineTo(outerR, -halfBand * 0.65);
+            ctx.moveTo(innerR, halfBand * 0.65);
+            ctx.lineTo(outerR, halfBand * 0.65);
+            ctx.stroke();
+
+            // Small outer target diamond pip
+            ctx.fillStyle = secondaryColor;
+            ctx.beginPath();
+            ctx.moveTo(outerR + 7, 0);
+            ctx.lineTo(outerR + 3, -3.5);
+            ctx.lineTo(outerR + 0, 0);
+            ctx.lineTo(outerR + 3, 3.5);
+            ctx.closePath();
+            ctx.fill();
 
             ctx.restore();
         }
@@ -2110,8 +2382,20 @@
         drawAstrolabeGlow(ctx, centerX, centerY, outerRadius, glowIntensity);
         drawOuterFrame(ctx, centerX, centerY, outerRadius, glowIntensity);
         drawAltitudeRings(ctx, centerX, centerY, rings, glowIntensity);
+        drawTargetIndicators(ctx, centerX, centerY, rings, glowIntensity);
         drawRadialMarkers(ctx, centerX, centerY, rings, outerRadius, glowIntensity);
         drawCentralStar(ctx, centerX, centerY, starRadius, glowIntensity);
+
+        if (astrolabeModel.isPuzzleCompleted) {
+            ctx.save();
+            ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowBlur = 12;
+            ctx.fillText('ASTROLABE ALIGNED', centerX, centerY - outerRadius - 22);
+            ctx.restore();
+        }
     }
 
     /**
@@ -2146,6 +2430,15 @@
             42,
             114
         );
+
+        const totalRings = astrolabeModel.rings.length;
+        ctx.fillStyle =
+            astrolabeModel.alignedCount === totalRings
+                ? GAME_CONFIG.colors.alignedGreen
+                : astrolabeModel.alignedCount > 0
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : GAME_CONFIG.colors.textMuted;
+        ctx.fillText(`ALIGNED: ${astrolabeModel.alignedCount}/${totalRings}`, 42, 136);
 
         ctx.textAlign = 'right';
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
@@ -2213,6 +2506,7 @@
         }
 
         if (
+            astrolabeModel.isPuzzleCompleted ||
             gameState.isPaused ||
             gameState.gameStatus === GAME_STATUS.PAUSED ||
             gameState.gameStatus === GAME_STATUS.GAME_OVER ||
@@ -2230,7 +2524,7 @@
         const rings = astrolabeModel.rings;
         for (let i = 0; i < rings.length; i += 1) {
             const ring = rings[i];
-            if (ring.isLocked) {
+            if (ring.isLocked || ring.manualControl) {
                 continue;
             }
 
@@ -2252,6 +2546,7 @@
     function updateFrameState(deltaSeconds) {
         renderState.glowPhase += deltaSeconds * 2;
         updateRingRotation(deltaSeconds);
+        checkAllRingsAligned();
 
         if (gameState.gameStatus === GAME_STATUS.PLAYING && !gameState.isPaused) {
             const previousDisplay = formatTime(gameState.remainingTime);
