@@ -34,6 +34,16 @@
     });
 
     /**
+     * Supported overheating glass anode hazard states.
+     */
+    const ANODE_STATUS = Object.freeze({
+        NORMAL: 'NORMAL',
+        HEATING: 'HEATING',
+        CRITICAL: 'CRITICAL',
+        COOLDOWN: 'COOLDOWN'
+    });
+
+    /**
      * Centralized immutable game configuration (Game ID: G1351).
      * Kept strictly separate from mutable runtime gameState.
      */
@@ -62,6 +72,18 @@
             warningDuration: 4,
             activeDuration: 5,
             recoveryDuration: 2.5
+        }),
+        anodes: Object.freeze({
+            ambientTemp: 25,
+            heatingThresholdTemp: 60,
+            criticalTemp: 100,
+            maxTemp: 120,
+            criticalDuration: 5.5,
+            coolingRatePerSec: 22,
+            invulnerabilityDuration: 2.5,
+            scorePenalty: 50,
+            hazardRadius: 24,
+            warningRadius: 50
         }),
         logicalWidth: 1200,
         logicalHeight: 700,
@@ -229,6 +251,56 @@
     };
 
     /**
+     * Fixed blueprints for overheating glass anode hazards positioned along ring orbits
+     * well clear of Level 1 target alignment gates.
+     */
+    const GLASS_ANODE_BLUEPRINTS = Object.freeze([
+        Object.freeze({
+            id: 'AN-01',
+            ringIndex: 0,
+            orbitAngle: (3 * Math.PI) / 4,
+            initialTemp: 28,
+            heatRate: 7.5
+        }),
+        Object.freeze({
+            id: 'AN-02',
+            ringIndex: 1,
+            orbitAngle: Math.PI / 12,
+            initialTemp: 46,
+            heatRate: 9.2
+        }),
+        Object.freeze({
+            id: 'AN-03',
+            ringIndex: 2,
+            orbitAngle: (5 * Math.PI) / 4,
+            initialTemp: 34,
+            heatRate: 6.4
+        })
+    ]);
+
+    /**
+     * Overheating glass anode hazard runtime state (decoupled from rendering).
+     */
+    const anodeHazardState = {
+        anodes: GLASS_ANODE_BLUEPRINTS.map((spec) => ({
+            id: spec.id,
+            ringIndex: spec.ringIndex,
+            orbitAngle: spec.orbitAngle,
+            heatRate: spec.heatRate,
+            x: 0,
+            y: 0,
+            temperature: spec.initialTemp,
+            heatLevel: 0,
+            status: ANODE_STATUS.NORMAL,
+            criticalTimer: 0
+        })),
+        criticalCount: 0,
+        nearCriticalAnode: null,
+        invulnerabilityTimer: 0,
+        lastPenaltyAnodeId: null
+    };
+
+    /**
      * EMP pulse hazard and switch-locking runtime state (decoupled from rendering).
      */
     const empState = {
@@ -329,7 +401,8 @@
         },
         isDragging: false,
         dragRingIndex: -1,
-        lastDragAngle: 0
+        lastDragAngle: 0,
+        pointerLogicalPos: null
     };
 
     /**
@@ -501,6 +574,7 @@
         }
 
         syncTriangulationGeometry(width, height);
+        syncAnodePositions();
     }
 
     /**
@@ -609,6 +683,7 @@
         inputState.isDragging = false;
         inputState.dragRingIndex = -1;
         inputState.lastDragAngle = 0;
+        inputState.pointerLogicalPos = null;
 
         if (dom.canvas) {
             dom.canvas.style.cursor = 'default';
@@ -632,6 +707,7 @@
         resetAstrolabeModel();
         initializeObjectives(gameState.currentLevel);
         initializeEmp();
+        initializeAnodes();
     }
 
     /* ======================================================================
@@ -800,6 +876,7 @@
         resetAstrolabeModel();
         initializeObjectives(gameState.currentLevel);
         initializeEmp();
+        initializeAnodes();
         resetInputState();
         syncHud();
         setStatusMessage(
@@ -1471,6 +1548,244 @@
     }
 
     /* ======================================================================
+       OVERHEATING GLASS ANODE HAZARD SYSTEM
+       ====================================================================== */
+
+    /**
+     * Updates glass anode world coordinates proportionally from astrolabe ring radii.
+     */
+    function syncAnodePositions() {
+        const { centerX, centerY, outerRadius, rings } = astrolabeModel;
+        const anodes = anodeHazardState.anodes;
+
+        for (let i = 0; i < anodes.length; i += 1) {
+            const anode = anodes[i];
+            const ring = rings[anode.ringIndex];
+            const orbitR = ring && ring.radius > 0
+                ? ring.radius
+                : Math.round(outerRadius * (ring ? ring.radiusRatio : 0.56));
+            const ax = centerX + Math.cos(anode.orbitAngle) * orbitR;
+            const ay = centerY + Math.sin(anode.orbitAngle) * orbitR;
+
+            if (Number.isFinite(ax) && Number.isFinite(ay)) {
+                anode.x = ax;
+                anode.y = ay;
+            }
+        }
+    }
+
+    /**
+     * Initializes or resets all glass anode hazards to baseline temperatures and states.
+     */
+    function initializeAnodes() {
+        const cfg = GAME_CONFIG.anodes;
+        const span = Math.max(1, cfg.criticalTemp - cfg.ambientTemp);
+
+        anodeHazardState.criticalCount = 0;
+        anodeHazardState.nearCriticalAnode = null;
+        anodeHazardState.invulnerabilityTimer = 0;
+        anodeHazardState.lastPenaltyAnodeId = null;
+
+        for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
+            const anode = anodeHazardState.anodes[i];
+            const spec = GLASS_ANODE_BLUEPRINTS[i];
+            anode.temperature = spec.initialTemp;
+            anode.heatLevel = Math.max(0, Math.min(1, (spec.initialTemp - cfg.ambientTemp) / span));
+            anode.status = spec.initialTemp >= cfg.heatingThresholdTemp
+                ? ANODE_STATUS.HEATING
+                : ANODE_STATUS.NORMAL;
+            anode.criticalTimer = 0;
+        }
+
+        syncAnodePositions();
+    }
+
+    /**
+     * Smoothly updates glass anode heating, critical duration, and cooling using deltaTime.
+     * Pauses thermal updates when paused, reset, completed, or game over.
+     * @param {number} deltaTime Elapsed frame time in seconds.
+     */
+    function updateAnodeHazards(deltaTime) {
+        if (typeof deltaTime !== 'number' || !Number.isFinite(deltaTime) || deltaTime <= 0) {
+            return;
+        }
+
+        if (
+            gameState.gameStatus !== GAME_STATUS.PLAYING ||
+            gameState.isPaused ||
+            gameState.isGameOver ||
+            gameState.isVictory ||
+            astrolabeModel.isPuzzleCompleted ||
+            missionState.targetDetected
+        ) {
+            return;
+        }
+
+        const cfg = GAME_CONFIG.anodes;
+        const tempSpan = Math.max(1, cfg.criticalTemp - cfg.ambientTemp);
+
+        if (anodeHazardState.invulnerabilityTimer > 0) {
+            anodeHazardState.invulnerabilityTimer = Math.max(
+                0,
+                anodeHazardState.invulnerabilityTimer - deltaTime
+            );
+        }
+
+        let criticalCount = 0;
+
+        for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
+            const anode = anodeHazardState.anodes[i];
+            if (!Number.isFinite(anode.temperature)) {
+                anode.temperature = cfg.ambientTemp;
+            }
+
+            if (anode.status === ANODE_STATUS.NORMAL || anode.status === ANODE_STATUS.HEATING) {
+                anode.temperature = Math.min(
+                    cfg.maxTemp,
+                    anode.temperature + anode.heatRate * deltaTime
+                );
+                anode.heatLevel = Math.max(
+                    0,
+                    Math.min(1, (anode.temperature - cfg.ambientTemp) / tempSpan)
+                );
+
+                if (anode.temperature >= cfg.criticalTemp) {
+                    anode.status = ANODE_STATUS.CRITICAL;
+                    anode.criticalTimer = cfg.criticalDuration;
+                    anode.heatLevel = 1;
+                } else if (anode.temperature >= cfg.heatingThresholdTemp) {
+                    anode.status = ANODE_STATUS.HEATING;
+                } else {
+                    anode.status = ANODE_STATUS.NORMAL;
+                }
+            } else if (anode.status === ANODE_STATUS.CRITICAL) {
+                anode.criticalTimer = Math.max(0, anode.criticalTimer - deltaTime);
+                anode.heatLevel = 1;
+
+                if (anode.criticalTimer === 0) {
+                    anode.status = ANODE_STATUS.COOLDOWN;
+                }
+            } else if (anode.status === ANODE_STATUS.COOLDOWN) {
+                anode.temperature = Math.max(
+                    cfg.ambientTemp,
+                    anode.temperature - cfg.coolingRatePerSec * deltaTime
+                );
+                anode.heatLevel = Math.max(
+                    0,
+                    Math.min(1, (anode.temperature - cfg.ambientTemp) / tempSpan)
+                );
+
+                if (anode.temperature <= cfg.ambientTemp + 0.5) {
+                    anode.temperature = cfg.ambientTemp;
+                    anode.heatLevel = 0;
+                    anode.status = ANODE_STATUS.NORMAL;
+                }
+            }
+
+            if (anode.status === ANODE_STATUS.CRITICAL) {
+                criticalCount += 1;
+            }
+        }
+
+        anodeHazardState.criticalCount = criticalCount;
+    }
+
+    /**
+     * Applies a controlled penalty when the player interacts with an active critical anode,
+     * triggering brief invulnerability and updating lives/score safely.
+     * @param {Object} anode
+     */
+    function applyAnodePenalty(anode) {
+        if (!anode || anodeHazardState.invulnerabilityTimer > 0) {
+            return;
+        }
+
+        const cfg = GAME_CONFIG.anodes;
+        anodeHazardState.invulnerabilityTimer = cfg.invulnerabilityDuration;
+        anodeHazardState.lastPenaltyAnodeId = anode.id;
+
+        updateScore(-cfg.scorePenalty);
+        updateLives(-1);
+
+        if (!gameState.isGameOver) {
+            setStatusMessage(
+                `THERMAL PENALTY — Critical anode ${anode.id} contact! -1 Life, -${cfg.scorePenalty} Score.`
+            );
+        }
+    }
+
+    /**
+     * Checks proximity and collision between the player's active ring/interaction point
+     * and critical overheating glass anodes.
+     */
+    function checkAnodeCollisions() {
+        anodeHazardState.nearCriticalAnode = null;
+
+        if (
+            gameState.gameStatus !== GAME_STATUS.PLAYING ||
+            gameState.isPaused ||
+            gameState.isGameOver ||
+            gameState.isVictory ||
+            astrolabeModel.isPuzzleCompleted ||
+            missionState.targetDetected
+        ) {
+            return;
+        }
+
+        const cfg = GAME_CONFIG.anodes;
+        const activeRing = astrolabeModel.rings[astrolabeModel.selectedRingIndex];
+        if (!activeRing || !Number.isFinite(activeRing.angle) || !Number.isFinite(activeRing.radius)) {
+            return;
+        }
+
+        const notchWorldAngle = normalizeAngle(activeRing.angle + activeRing.pointerOffset);
+        const notchX = astrolabeModel.centerX + Math.cos(notchWorldAngle) * activeRing.radius;
+        const notchY = astrolabeModel.centerY + Math.sin(notchWorldAngle) * activeRing.radius;
+
+        if (!Number.isFinite(notchX) || !Number.isFinite(notchY)) {
+            return;
+        }
+
+        const dragPos = inputState.isDragging ? inputState.pointerLogicalPos : null;
+        let closestWarningDist = Infinity;
+
+        for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
+            const anode = anodeHazardState.anodes[i];
+            if (!Number.isFinite(anode.x) || !Number.isFinite(anode.y)) {
+                continue;
+            }
+
+            let minDist = Infinity;
+            if (anode.ringIndex === astrolabeModel.selectedRingIndex) {
+                minDist = Math.min(minDist, Math.hypot(notchX - anode.x, notchY - anode.y));
+            }
+            if (dragPos && Number.isFinite(dragPos.x) && Number.isFinite(dragPos.y)) {
+                minDist = Math.min(minDist, Math.hypot(dragPos.x - anode.x, dragPos.y - anode.y));
+            }
+
+            if (
+                (anode.status === ANODE_STATUS.CRITICAL ||
+                    (anode.status === ANODE_STATUS.HEATING && anode.heatLevel >= 0.7)) &&
+                minDist <= cfg.warningRadius &&
+                minDist < closestWarningDist
+            ) {
+                closestWarningDist = minDist;
+                anodeHazardState.nearCriticalAnode = anode;
+            }
+
+            if (
+                !areControlsLocked() &&
+                anodeHazardState.invulnerabilityTimer <= 0 &&
+                anode.status === ANODE_STATUS.CRITICAL &&
+                minDist <= cfg.hazardRadius
+            ) {
+                applyAnodePenalty(anode);
+                break;
+            }
+        }
+    }
+
+    /* ======================================================================
        RING SELECTION & INPUT MANAGEMENT (KEYBOARD & MOUSE)
        ====================================================================== */
 
@@ -1731,6 +2046,7 @@
 
         inputState.isDragging = true;
         inputState.dragRingIndex = hitRingIndex;
+        inputState.pointerLogicalPos = { x: pos.x, y: pos.y };
         inputState.lastDragAngle = Math.atan2(
             pos.y - astrolabeModel.centerY,
             pos.x - astrolabeModel.centerX
@@ -1786,6 +2102,7 @@
             deltaAngle += TWO_PI;
         }
 
+        inputState.pointerLogicalPos = { x: pos.x, y: pos.y };
         rotateSelectedRing(deltaAngle);
         inputState.lastDragAngle = currentPointerAngle;
     }
@@ -1794,6 +2111,7 @@
      * Ends active mouse click-and-drag rotation cleanly.
      */
     function handleMouseUp() {
+        inputState.pointerLogicalPos = null;
         if (!inputState.isDragging) {
             return;
         }
@@ -3796,6 +4114,224 @@
     }
 
     /**
+     * Draws glass anode hazard tubes around the astrolabe with progressive heat, critical,
+     * cooldown, and post-penalty invulnerability visual effects.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} glowIntensity
+     */
+    function drawAnodeHazards(ctx, glowIntensity) {
+        if (!ctx) {
+            return;
+        }
+
+        const cfg = GAME_CONFIG.anodes;
+        const anodes = anodeHazardState.anodes;
+
+        ctx.save();
+
+        for (let i = 0; i < anodes.length; i += 1) {
+            const anode = anodes[i];
+            if (!Number.isFinite(anode.x) || !Number.isFinite(anode.y)) {
+                continue;
+            }
+
+            const isCritical = anode.status === ANODE_STATUS.CRITICAL;
+            const isHeating = anode.status === ANODE_STATUS.HEATING;
+            const isCooldown = anode.status === ANODE_STATUS.COOLDOWN;
+
+            const coreColor = isCritical
+                ? GAME_CONFIG.colors.warnRed
+                : isHeating
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : isCooldown
+                        ? GAME_CONFIG.colors.cyan
+                        : 'rgba(114, 182, 201, 0.72)';
+
+            ctx.save();
+            ctx.translate(anode.x, anode.y);
+
+            // Critical hazard danger zone boundary
+            if (isCritical) {
+                const pulse = 0.5 + 0.5 * Math.sin(renderState.glowPhase * 3.5);
+                ctx.strokeStyle = `rgba(255, 107, 87, ${0.42 + pulse * 0.4})`;
+                ctx.lineWidth = 1.6;
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath();
+                ctx.arc(0, 0, cfg.hazardRadius, 0, TWO_PI);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            } else if (isCooldown) {
+                // Cooling vapor ring
+                ctx.strokeStyle = `rgba(56, 232, 255, ${0.28 + glowIntensity * 0.16})`;
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                ctx.arc(0, 0, 17 + glowIntensity * 2, 0, TWO_PI);
+                ctx.stroke();
+            }
+
+            // Progressive thermal bloom scaled by heatLevel
+            if (anode.heatLevel > 0.05) {
+                const bloomR = 14 + anode.heatLevel * 18;
+                const bloom = ctx.createRadialGradient(0, 0, 2, 0, 0, bloomR);
+                if (isCritical) {
+                    bloom.addColorStop(0, `rgba(255, 130, 96, ${0.48 + glowIntensity * 0.22})`);
+                    bloom.addColorStop(0.55, 'rgba(255, 107, 87, 0.2)');
+                    bloom.addColorStop(1, 'rgba(255, 107, 87, 0)');
+                } else if (isCooldown) {
+                    bloom.addColorStop(0, 'rgba(56, 232, 255, 0.26)');
+                    bloom.addColorStop(1, 'rgba(56, 232, 255, 0)');
+                } else {
+                    bloom.addColorStop(0, `rgba(255, 190, 77, ${0.18 + anode.heatLevel * 0.3})`);
+                    bloom.addColorStop(1, 'rgba(255, 190, 77, 0)');
+                }
+
+                ctx.fillStyle = bloom;
+                ctx.beginPath();
+                ctx.arc(0, 0, bloomR, 0, TWO_PI);
+                ctx.fill();
+            }
+
+            // Glass vacuum anode tube housing (oriented radially)
+            ctx.save();
+            ctx.rotate(anode.orbitAngle);
+
+            ctx.fillStyle = 'rgba(6, 16, 32, 0.88)';
+            ctx.strokeStyle = isCritical
+                ? GAME_CONFIG.colors.warnRed
+                : 'rgba(137, 164, 194, 0.65)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.roundRect
+                ? ctx.roundRect(-11, -7, 22, 14, 5)
+                : ctx.rect(-11, -7, 22, 14);
+            ctx.fill();
+            ctx.stroke();
+
+            // Metallic anode end-caps
+            ctx.fillStyle = '#89a4c2';
+            ctx.fillRect(-12, -5, 3, 10);
+            ctx.fillRect(9, -5, 3, 10);
+
+            // Inner glowing filament rod
+            ctx.strokeStyle = coreColor;
+            ctx.lineWidth = 2.4;
+            ctx.shadowColor = coreColor;
+            ctx.shadowBlur = isCritical ? 12 : 4 + anode.heatLevel * 8;
+            ctx.beginPath();
+            ctx.moveTo(-6, 0);
+            ctx.lineTo(6, 0);
+            ctx.stroke();
+            ctx.shadowBlur = 0;
+
+            ctx.restore();
+
+            // Temperature & warning badge below anode tube
+            ctx.font = '600 9.5px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = coreColor;
+            const tempText = isCritical
+                ? `! ${anode.id} CRIT`
+                : isCooldown
+                    ? `${anode.id} COOL`
+                    : `${anode.id} ${Math.round(anode.temperature)}°C`;
+            ctx.fillText(tempText, 0, 20);
+
+            ctx.restore();
+        }
+
+        // Brief recovery shield halo around the active ring's notch during invulnerability
+        if (anodeHazardState.invulnerabilityTimer > 0) {
+            const activeRing = astrolabeModel.rings[astrolabeModel.selectedRingIndex];
+            if (activeRing && Number.isFinite(activeRing.radius)) {
+                const notchWorldAngle = normalizeAngle(activeRing.angle + activeRing.pointerOffset);
+                const nx = astrolabeModel.centerX + Math.cos(notchWorldAngle) * activeRing.radius;
+                const ny = astrolabeModel.centerY + Math.sin(notchWorldAngle) * activeRing.radius;
+
+                ctx.strokeStyle = `rgba(56, 232, 255, ${0.45 + glowIntensity * 0.35})`;
+                ctx.lineWidth = 1.8;
+                ctx.setLineDash([4, 3]);
+                ctx.beginPath();
+                ctx.arc(nx, ny, 16, 0, TWO_PI);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+        }
+
+        // Top-center proximity warning banner when near a hot/critical anode (and EMP banner inactive)
+        if (
+            anodeHazardState.nearCriticalAnode &&
+            empState.status === EMP_STATUS.INACTIVE &&
+            !missionState.targetDetected &&
+            !astrolabeModel.isPuzzleCompleted
+        ) {
+            const warnAnode = anodeHazardState.nearCriticalAnode;
+            ctx.font = '700 13px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = warnAnode.status === ANODE_STATUS.CRITICAL
+                ? GAME_CONFIG.colors.warnRed
+                : GAME_CONFIG.colors.tungstenGold;
+            ctx.fillText(
+                `THERMAL WARNING — NEAR ${warnAnode.id} (${warnAnode.status})`,
+                astrolabeModel.centerX,
+                astrolabeModel.centerY - astrolabeModel.outerRadius - 22
+            );
+        }
+
+        ctx.restore();
+    }
+
+    /**
+     * Renders the glass anode thermal summary badge beneath the top-right telemetry card
+     * without overlapping existing HUD or side instrument bays.
+     * @param {CanvasRenderingContext2D} ctx
+     */
+    function drawAnodeHud(ctx) {
+        if (!ctx) {
+            return;
+        }
+
+        const boxX = 946;
+        const boxY = 114;
+        const boxW = 216;
+        const boxH = 38;
+        const critCount = anodeHazardState.criticalCount;
+        const totalAnodes = anodeHazardState.anodes.length;
+        const isInvuln = anodeHazardState.invulnerabilityTimer > 0;
+        const hasNear = Boolean(anodeHazardState.nearCriticalAnode);
+
+        const accentColor =
+            critCount > 0
+                ? GAME_CONFIG.colors.warnRed
+                : isInvuln
+                    ? GAME_CONFIG.colors.cyan
+                    : GAME_CONFIG.colors.textMuted;
+
+        ctx.save();
+
+        ctx.fillStyle = 'rgba(5, 12, 24, 0.72)';
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.strokeStyle = critCount > 0 ? 'rgba(255, 107, 87, 0.45)' : 'rgba(56, 232, 255, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+        ctx.font = '700 11px "Cascadia Code", "Consolas", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = critCount > 0 ? GAME_CONFIG.colors.warnRed : GAME_CONFIG.colors.tungstenGold;
+        ctx.fillText(`ANODES CRIT: ${critCount}/${totalAnodes}`, boxX + 10, boxY + 15);
+
+        ctx.font = '500 10px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = accentColor;
+        const subText = isInvuln
+            ? `THERMAL SHIELD: ${anodeHazardState.invulnerabilityTimer.toFixed(1)}s`
+            : hasNear
+                ? `PROXIMITY: ${anodeHazardState.nearCriticalAnode.id}`
+                : 'Glass Anodes Monitored';
+        ctx.fillText(subText, boxX + 10, boxY + 30);
+
+        ctx.restore();
+    }
+
+    /**
      * Master rendering pass for the vacuum laboratory environment and telemetry.
      */
     function render() {
@@ -3826,9 +4362,11 @@
         drawChamberLighting(dom.ctx, width, height, glowIntensity);
         drawLaboratoryIndicators(dom.ctx, width, height, glowIntensity);
         drawAstrolabe(dom.ctx, width, height, glowIntensity);
+        drawAnodeHazards(dom.ctx, glowIntensity);
         drawEmpEffects(dom.ctx, width, height, glowIntensity);
         drawObjectives(dom.ctx);
         drawEmpHud(dom.ctx);
+        drawAnodeHud(dom.ctx);
         drawCanvasTelemetry();
     }
 
@@ -3898,7 +4436,9 @@
         ) {
             missionState.scanPhase += deltaSeconds * 0.9;
             updateEmpState(deltaSeconds);
+            updateAnodeHazards(deltaSeconds);
             updateRingRotation(deltaSeconds);
+            checkAnodeCollisions();
             checkAllRingsAligned();
             checkTriangulation();
             detectTarget();
