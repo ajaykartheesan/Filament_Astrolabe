@@ -44,6 +44,18 @@
     });
 
     /**
+     * Supported optical aperture calibration lifecycle states (Level 5+).
+     */
+    const APERTURE_STATUS = Object.freeze({
+        DISABLED: 'DISABLED',
+        SEALED: 'SEALED',
+        ACTIVE: 'ACTIVE',
+        OUTSIDE: 'OUTSIDE',
+        ALIGNED: 'ALIGNED',
+        LOCKED: 'LOCKED'
+    });
+
+    /**
      * Supported countdown timer warning thresholds.
      */
     const TIMER_WARNING_LEVEL = Object.freeze({
@@ -91,6 +103,7 @@
             ringAlignmentPoints: 100,
             triangulationPoints: 200,
             targetDetectionPoints: 250,
+            apertureLockPoints: 150,
             maxEfficiencyBonus: 150,
             failedAttemptPenalty: 25,
             feedbackDuration: 2.5
@@ -309,7 +322,29 @@
             }),
             targetOffset: Object.freeze({ dxRatio: -0.2, dyRatio: -0.14 })
         }),
-        5: Object.freeze({ name: 'Sector V Aperture', difficulty: 'Hard', targetAngles: Object.freeze([(7 * Math.PI) / 6, (5 * Math.PI) / 3, Math.PI / 6]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.18, dyRatio: 0.08 }) }),
+        5: Object.freeze({
+            name: 'Sector V Aperture',
+            difficulty: 'Expert',
+            timeLimitSeconds: 120,
+            initialAngles: Object.freeze([(3 * Math.PI) / 4, Math.PI / 2, (5 * Math.PI) / 3]),
+            targetAngles: Object.freeze([(7 * Math.PI) / 6, (5 * Math.PI) / 3, Math.PI / 6]),
+            toleranceRad: (3.6 * Math.PI) / 180,
+            triangulationTolerancePx: 20,
+            ringSpeedScale: 1.6,
+            anodeHeatScale: 1.8,
+            emp: Object.freeze({
+                initialDelaySeconds: 9,
+                cooldownSeconds: 12,
+                warningDuration: 3,
+                activeDuration: 5.5,
+                recoveryDuration: 1.8
+            }),
+            aperture: Object.freeze({
+                enabled: true,
+                radius: 20
+            }),
+            targetOffset: Object.freeze({ dxRatio: 0.18, dyRatio: 0.08 })
+        }),
         6: Object.freeze({ name: 'Sector VI Thermal', difficulty: 'Hard', targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.12, dyRatio: 0.17 }) }),
         7: Object.freeze({ name: 'Dawn Apex', difficulty: 'Hard', targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.15, dyRatio: -0.15 }) })
     });
@@ -386,11 +421,25 @@
         ]),
         5: Object.freeze([
             Object.freeze({
-                id: 'identify_target_l5',
-                type: 'TARGET_DETECTION',
-                title: 'Triangulate Sector V Target',
-                description: 'Lock celestial coordinates before dawn timer expires',
+                id: 'align_rings_l5',
+                type: 'RING_ALIGNMENT',
+                title: 'Calibrate Sector V Rings',
+                description: 'Align all 3 rings within 3.6° tolerance',
                 initialStatus: OBJECTIVE_STATUS.ACTIVE
+            }),
+            Object.freeze({
+                id: 'aperture_align_l5',
+                type: 'APERTURE_ALIGNMENT',
+                title: 'Align Star Bearings with the Aperture',
+                description: 'Center bearing intersection inside optical aperture',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
+            }),
+            Object.freeze({
+                id: 'aperture_confirm_l5',
+                type: 'APERTURE_CONFIRM',
+                title: 'Confirm Sector V Optical Lock',
+                description: 'Press E or click CONFIRM LOCK while aligned',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
             })
         ]),
         6: Object.freeze([
@@ -516,6 +565,24 @@
         color: GAME_CONFIG.colors.cyan,
         timer: 0,
         duration: GAME_CONFIG.scoring.feedbackDuration
+    };
+
+    /**
+     * Optical aperture calibration runtime state (Level 5+).
+     */
+    const apertureState = {
+        enabled: false,
+        x: 0,
+        y: 0,
+        radius: 20,
+        status: APERTURE_STATUS.DISABLED,
+        isActive: false,
+        isAligned: false,
+        isConfirmed: false,
+        hasAwardedApertureScore: false,
+        distanceFromCentroid: Infinity,
+        confirmButtonRect: null,
+        isConfirmHovered: false
     };
 
     /**
@@ -1083,6 +1150,9 @@
             centerY + chamberRadius * triangulationState.targetPoint.dyRatio
         );
 
+        apertureState.x = triangulationState.targetPoint.x;
+        apertureState.y = triangulationState.targetPoint.y;
+
         triangulationState.cachedWidth = width;
         triangulationState.cachedHeight = height;
     }
@@ -1205,6 +1275,7 @@
         initializeLevelManager();
         initializeTimer(getConfiguredTimeLimit(gameState.currentLevel));
         resetAstrolabeModel();
+        initializeAperture(gameState.currentLevel);
         initializeObjectives(gameState.currentLevel);
         initializeEmp();
         initializeAnodes();
@@ -1441,6 +1512,7 @@
 
         initializeTimer(getConfiguredTimeLimit(targetLevel));
         resetAstrolabeModel();
+        initializeAperture(targetLevel);
         initializeObjectives(targetLevel);
         initializeEmp();
         initializeAnodes();
@@ -2252,6 +2324,143 @@
     }
 
     /* ======================================================================
+       OPTICAL APERTURE CALIBRATION SYSTEM (LEVEL 5+)
+       ====================================================================== */
+
+    /**
+     * Initializes or resets the optical aperture calibration state for a level.
+     * @param {number} level
+     */
+    function initializeAperture(level) {
+        const puzzle = getLevelPuzzleConfig(level);
+        const cfg = puzzle && puzzle.aperture ? puzzle.aperture : null;
+
+        apertureState.enabled = Boolean(cfg && cfg.enabled);
+        apertureState.radius = cfg && typeof cfg.radius === 'number' && cfg.radius > 0
+            ? cfg.radius
+            : 20;
+        apertureState.x = triangulationState.targetPoint.x;
+        apertureState.y = triangulationState.targetPoint.y;
+        apertureState.isActive = false;
+        apertureState.isAligned = false;
+        apertureState.isConfirmed = false;
+        apertureState.hasAwardedApertureScore = false;
+        apertureState.distanceFromCentroid = Infinity;
+        apertureState.confirmButtonRect = null;
+        apertureState.isConfirmHovered = false;
+        apertureState.status = apertureState.enabled
+            ? APERTURE_STATUS.SEALED
+            : APERTURE_STATUS.DISABLED;
+    }
+
+    /**
+     * Updates optical aperture activation and bearing alignment status.
+     * Aperture remains sealed until all altitude rings are aligned.
+     */
+    function updateApertureState() {
+        if (!apertureState.enabled) {
+            apertureState.status = APERTURE_STATUS.DISABLED;
+            return;
+        }
+
+        if (apertureState.isConfirmed) {
+            apertureState.isActive = true;
+            apertureState.isAligned = true;
+            apertureState.status = APERTURE_STATUS.LOCKED;
+            return;
+        }
+
+        const ringsReady = Boolean(
+            astrolabeModel.isPuzzleCompleted &&
+            astrolabeModel.alignedCount === astrolabeModel.rings.length
+        );
+
+        if (!ringsReady) {
+            apertureState.isActive = false;
+            apertureState.isAligned = false;
+            apertureState.distanceFromCentroid = Infinity;
+            apertureState.status = APERTURE_STATUS.SEALED;
+            return;
+        }
+
+        apertureState.isActive = true;
+        const centroid = triangulationState.convergenceCentroid;
+        if (
+            centroid &&
+            Number.isFinite(centroid.x) &&
+            Number.isFinite(centroid.y) &&
+            Number.isFinite(apertureState.x) &&
+            Number.isFinite(apertureState.y)
+        ) {
+            const dist = Math.hypot(centroid.x - apertureState.x, centroid.y - apertureState.y);
+            apertureState.distanceFromCentroid = dist;
+
+            if (triangulationState.isTriangulated && dist <= apertureState.radius) {
+                apertureState.isAligned = true;
+                apertureState.status = APERTURE_STATUS.ALIGNED;
+            } else {
+                apertureState.isAligned = false;
+                apertureState.status = APERTURE_STATUS.OUTSIDE;
+            }
+        } else {
+            apertureState.isAligned = false;
+            apertureState.distanceFromCentroid = Infinity;
+            apertureState.status = APERTURE_STATUS.ACTIVE;
+        }
+    }
+
+    /**
+     * Confirms optical lock when rings are calibrated and star bearings are centered
+     * inside the active optical aperture. Requires explicit player interaction.
+     * @returns {boolean} True if optical lock was confirmed.
+     */
+    function confirmApertureLock() {
+        if (!apertureState.enabled || apertureState.isConfirmed) {
+            return false;
+        }
+
+        if (!isGameplayActive()) {
+            return false;
+        }
+
+        if (areControlsLocked()) {
+            setStatusMessage('SYSTEM LOCKED — EMP active. Aperture lock confirmation disabled.');
+            return false;
+        }
+
+        if (!apertureState.isActive) {
+            setStatusMessage('APERTURE SEALED — Calibrate all 3 altitude rings first.');
+            showHudFeedback('ALIGN RINGS TO OPEN APERTURE', GAME_CONFIG.colors.tungstenGold);
+            return false;
+        }
+
+        if (!apertureState.isAligned) {
+            const offsetPx = Number.isFinite(apertureState.distanceFromCentroid)
+                ? Math.round(apertureState.distanceFromCentroid)
+                : '--';
+            setStatusMessage(
+                `BEARING OUTSIDE APERTURE (${offsetPx}px / ${apertureState.radius}px) — Adjust rings to center intersection.`
+            );
+            showHudFeedback('OUTSIDE APERTURE WINDOW', GAME_CONFIG.colors.warnRed);
+            return false;
+        }
+
+        apertureState.isConfirmed = true;
+        apertureState.status = APERTURE_STATUS.LOCKED;
+        apertureState.isConfirmHovered = false;
+
+        if (!apertureState.hasAwardedApertureScore) {
+            apertureState.hasAwardedApertureScore = true;
+            updateScore(GAME_CONFIG.scoring.apertureLockPoints);
+        }
+
+        detectTarget();
+        updateObjectives();
+        validateChallenge();
+        return true;
+    }
+
+    /* ======================================================================
        TARGET DETECTION & MISSION OBJECTIVES SYSTEM
        ====================================================================== */
 
@@ -2325,6 +2534,10 @@
             return false;
         }
 
+        if (apertureState.enabled && (!apertureState.isActive || !apertureState.isAligned || !apertureState.isConfirmed)) {
+            return false;
+        }
+
         const detectionTolerance = Math.min(
             GAME_CONFIG.targetDetectionTolerancePx,
             getLevelTriangulationTolerance(gameState.currentLevel)
@@ -2382,6 +2595,25 @@
             }
 
             if (
+                obj.type === 'APERTURE_ALIGNMENT' &&
+                apertureState.enabled &&
+                apertureState.isActive &&
+                apertureState.isAligned &&
+                obj.status === OBJECTIVE_STATUS.ACTIVE
+            ) {
+                obj.status = OBJECTIVE_STATUS.COMPLETED;
+            }
+
+            if (
+                obj.type === 'APERTURE_CONFIRM' &&
+                apertureState.enabled &&
+                apertureState.isConfirmed &&
+                obj.status === OBJECTIVE_STATUS.ACTIVE
+            ) {
+                obj.status = OBJECTIVE_STATUS.COMPLETED;
+            }
+
+            if (
                 obj.type === 'TARGET_DETECTION' &&
                 missionState.targetDetected &&
                 obj.status === OBJECTIVE_STATUS.ACTIVE
@@ -2402,7 +2634,13 @@
                 if (objectives[i].status === OBJECTIVE_STATUS.LOCKED) {
                     objectives[i].status = OBJECTIVE_STATUS.ACTIVE;
                     nextActiveIndex = i;
-                    if (objectives[i].type === 'TARGET_DETECTION' && missionState.targetDetected) {
+                    if (
+                        (objectives[i].type === 'TARGET_DETECTION' && missionState.targetDetected) ||
+                        (objectives[i].type === 'APERTURE_ALIGNMENT' &&
+                            apertureState.enabled &&
+                            apertureState.isActive &&
+                            apertureState.isAligned)
+                    ) {
                         objectives[i].status = OBJECTIVE_STATUS.COMPLETED;
                         completedCount += 1;
                         nextActiveIndex = -1;
@@ -3018,12 +3256,16 @@
             !areControlsLocked() &&
             anodeHazardState.activeCollidingAnodeIds.size === 0;
 
+        const apertureValid =
+            !apertureState.enabled ||
+            (apertureState.isActive && apertureState.isAligned && apertureState.isConfirmed);
+
         challengeValidationState.ringsAligned = ringsAligned;
         challengeValidationState.triangulationValid = triangulationValid;
         challengeValidationState.targetDetected = targetDetected;
         challengeValidationState.hazardSurvived = hazardSurvived;
 
-        if (ringsAligned && triangulationValid && targetDetected && hazardSurvived) {
+        if (ringsAligned && triangulationValid && targetDetected && hazardSurvived && apertureValid) {
             handleChallengeValidated();
         } else {
             challengeValidationState.isValid = false;
@@ -3092,7 +3334,9 @@
         checkAnodeCollisions();
         checkAllRingsAligned();
         checkTriangulation();
+        updateApertureState();
         detectTarget();
+        updateObjectives();
         validateChallenge();
         return true;
     }
@@ -3282,6 +3526,14 @@
             if (!event.repeat) {
                 resetCurrentLevel();
             }
+            return;
+        }
+
+        if ((key === 'e' || key === 'E' || key === 'Enter') && apertureState.enabled) {
+            event.preventDefault();
+            if (!event.repeat) {
+                confirmApertureLock();
+            }
         }
     }
 
@@ -3346,6 +3598,20 @@
             }
             if (isPointInRect(pos.x, pos.y, endScreenState.restartButtonRect)) {
                 resetCurrentLevel();
+                return;
+            }
+        }
+
+        if (isGameplayActive() && apertureState.enabled && !apertureState.isConfirmed) {
+            const clickedConfirmBtn = isPointInRect(pos.x, pos.y, apertureState.confirmButtonRect);
+            const clickedApertureReticle =
+                apertureState.isAligned &&
+                Number.isFinite(apertureState.x) &&
+                Number.isFinite(apertureState.y) &&
+                Math.hypot(pos.x - apertureState.x, pos.y - apertureState.y) <= apertureState.radius + 10;
+
+            if (clickedConfirmBtn || clickedApertureReticle) {
+                confirmApertureLock();
                 return;
             }
         }
@@ -3416,6 +3682,22 @@
 
             endScreenState.isRestartHovered = false;
             endScreenState.isNextLevelHovered = false;
+            if (isGameplayActive() && apertureState.enabled && !apertureState.isConfirmed) {
+                const overConfirmBtn = isPointInRect(pos.x, pos.y, apertureState.confirmButtonRect);
+                const overReticle =
+                    apertureState.isAligned &&
+                    Number.isFinite(apertureState.x) &&
+                    Number.isFinite(apertureState.y) &&
+                    Math.hypot(pos.x - apertureState.x, pos.y - apertureState.y) <= apertureState.radius + 10;
+                apertureState.isConfirmHovered = overConfirmBtn;
+                if (event.target === dom.canvas && (overConfirmBtn || overReticle)) {
+                    dom.canvas.style.cursor = 'pointer';
+                    return;
+                }
+            } else {
+                apertureState.isConfirmHovered = false;
+            }
+
             if (event.target === dom.canvas) {
                 if (isGameplayActive() && !isChallengeConcluded() && !areControlsLocked()) {
                     const hoverIndex = findRingAtPosition(pos.x, pos.y);
@@ -5175,6 +5457,7 @@
             glowIntensity
         );
         drawTriangulationFeedback(ctx, glowIntensity);
+        drawApertureZone(ctx, glowIntensity);
         drawTargetDetectionEffects(ctx, glowIntensity);
 
         if (timerState.hasTimedOut || gameState.isGameOver || empState.status !== EMP_STATUS.INACTIVE) {
@@ -5480,6 +5763,196 @@
     }
 
     /**
+     * Renders the interactive optical aperture window on the chamber canvas (Level 5+).
+     * Shows sealed, outside-region, aligned-ready, and confirmed lock visual states.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} glowIntensity
+     */
+    function drawApertureZone(ctx, glowIntensity) {
+        if (!ctx || !apertureState.enabled || !Number.isFinite(apertureState.x) || !Number.isFinite(apertureState.y)) {
+            return;
+        }
+
+        const { x, y, radius, isActive, isAligned, isConfirmed } = apertureState;
+        const ringColor = isConfirmed
+            ? GAME_CONFIG.colors.alignedGreen
+            : isAligned
+                ? GAME_CONFIG.colors.alignedGreen
+                : isActive
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : 'rgba(137, 164, 194, 0.45)';
+
+        ctx.save();
+        ctx.translate(x, y);
+
+        // Outer optical iris housing
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = isAligned || isConfirmed ? 2.2 : 1.5;
+        if (!isActive) {
+            ctx.setLineDash([4, 4]);
+        }
+        if (isActive) {
+            ctx.shadowColor = ringColor;
+            ctx.shadowBlur = isAligned ? 12 + glowIntensity * 6 : 6;
+        }
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, 0, TWO_PI);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
+
+        // Corner iris brackets
+        const b = radius + 6;
+        ctx.strokeStyle = isActive ? ringColor : 'rgba(137, 164, 194, 0.3)';
+        ctx.lineWidth = 1.4;
+        for (let i = 0; i < 4; i += 1) {
+            ctx.save();
+            ctx.rotate((i * Math.PI) / 2);
+            ctx.beginPath();
+            ctx.moveTo(b - 5, -b);
+            ctx.lineTo(b, -b);
+            ctx.lineTo(b, -b + 5);
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Crosshair ticks when active
+        if (isActive && !isConfirmed) {
+            ctx.strokeStyle = isAligned ? 'rgba(61, 255, 158, 0.7)' : 'rgba(255, 190, 77, 0.45)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(-radius + 4, 0);
+            ctx.lineTo(-4, 0);
+            ctx.moveTo(4, 0);
+            ctx.lineTo(radius - 4, 0);
+            ctx.moveTo(0, -radius + 4);
+            ctx.lineTo(0, -4);
+            ctx.moveTo(0, 4);
+            ctx.lineTo(0, radius - 4);
+            ctx.stroke();
+        }
+
+        ctx.font = '700 9.5px "Cascadia Code", "Consolas", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = ringColor;
+        const caption = isConfirmed
+            ? 'OPTICAL LOCKED'
+            : isAligned
+                ? 'APERTURE READY [E]'
+                : isActive
+                    ? 'APERTURE WINDOW'
+                    : 'APERTURE SEALED';
+        ctx.fillText(caption, 0, radius + 18);
+
+        ctx.restore();
+    }
+
+    /**
+     * Renders the optical aperture calibration HUD card in the right chamber bay (Level 5+).
+     * @param {CanvasRenderingContext2D} ctx
+     */
+    function drawApertureHud(ctx) {
+        if (!ctx || !apertureState.enabled) {
+            apertureState.confirmButtonRect = null;
+            return;
+        }
+
+        const boxX = 1004;
+        const boxY = 208;
+        const boxW = 158;
+        const boxH = 122;
+        const { status, isActive, isAligned, isConfirmed, distanceFromCentroid, radius } = apertureState;
+
+        const statusColor = isConfirmed || isAligned
+            ? GAME_CONFIG.colors.alignedGreen
+            : status === APERTURE_STATUS.OUTSIDE
+                ? GAME_CONFIG.colors.warnRed
+                : isActive
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : GAME_CONFIG.colors.textMuted;
+
+        ctx.save();
+
+        ctx.fillStyle = 'rgba(5, 12, 24, 0.84)';
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.strokeStyle = isAligned || isConfirmed
+            ? 'rgba(61, 255, 158, 0.48)'
+            : status === APERTURE_STATUS.OUTSIDE
+                ? 'rgba(255, 107, 87, 0.45)'
+                : 'rgba(56, 232, 255, 0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+        ctx.fillStyle = statusColor;
+        ctx.fillRect(boxX + boxW - 3, boxY, 3, boxH);
+
+        ctx.font = '700 10.5px "Cascadia Code", "Consolas", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = GAME_CONFIG.colors.cyan;
+        ctx.fillText('APERTURE', boxX + 10, boxY + 20);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = statusColor;
+        ctx.fillText(status, boxX + boxW - 10, boxY + 20);
+
+        ctx.textAlign = 'left';
+        ctx.font = '600 10px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = GAME_CONFIG.colors.textPrimary;
+        const detail = isConfirmed
+            ? 'Optical Lock Confirmed'
+            : isAligned
+                ? `Centered (${Math.round(distanceFromCentroid)}px/${radius}px)`
+                : !isActive
+                    ? 'Sealed: Align 3 Rings'
+                    : Number.isFinite(distanceFromCentroid)
+                        ? `Outside: ${Math.round(distanceFromCentroid)}px/${radius}px`
+                        : 'Awaiting Convergence';
+        ctx.fillText(detail, boxX + 10, boxY + 42);
+
+        const alignRatio = isConfirmed || isAligned
+            ? 1
+            : isActive && Number.isFinite(distanceFromCentroid)
+                ? Math.max(0, Math.min(1, 1 - (distanceFromCentroid - radius) / 80))
+                : 0;
+        drawProgressBar(ctx, boxX + 10, boxY + 54, boxW - 20, 6, alignRatio, statusColor);
+
+        if (isAligned && !isConfirmed && isGameplayActive() && !areControlsLocked()) {
+            const btnRect = { x: boxX + 10, y: boxY + 76, width: boxW - 20, height: 30 };
+            apertureState.confirmButtonRect = btnRect;
+            const hovered = apertureState.isConfirmHovered;
+
+            ctx.fillStyle = hovered ? 'rgba(61, 255, 158, 0.28)' : 'rgba(12, 42, 40, 0.92)';
+            ctx.fillRect(btnRect.x, btnRect.y, btnRect.width, btnRect.height);
+            ctx.strokeStyle = hovered ? GAME_CONFIG.colors.tungstenGold : GAME_CONFIG.colors.alignedGreen;
+            ctx.lineWidth = hovered ? 1.8 : 1.3;
+            ctx.strokeRect(btnRect.x, btnRect.y, btnRect.width, btnRect.height);
+
+            ctx.textAlign = 'center';
+            ctx.font = '700 10.5px "Cascadia Code", "Consolas", monospace';
+            ctx.fillStyle = hovered ? GAME_CONFIG.colors.tungstenCore : GAME_CONFIG.colors.alignedGreen;
+            ctx.fillText('CONFIRM LOCK [E]', btnRect.x + btnRect.width * 0.5, btnRect.y + 19);
+        } else {
+            apertureState.confirmButtonRect = null;
+            ctx.textAlign = 'left';
+            ctx.font = '500 9.5px "Cascadia Code", "Consolas", monospace';
+            ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+            ctx.fillText(
+                isConfirmed
+                    ? 'Beam Synchronized'
+                    : areControlsLocked()
+                        ? 'EMP Lock Active'
+                        : isActive
+                            ? 'Converge Inside Ring'
+                            : 'Step 1: Calibrate Rings',
+                boxX + 10,
+                boxY + 95
+            );
+        }
+
+        ctx.restore();
+    }
+
+    /**
      * Master HUD renderer organizing objective, hazard, EMP, stats, and telemetry panels.
      * @param {CanvasRenderingContext2D} ctx
      * @param {number} width
@@ -5488,6 +5961,7 @@
         drawObjectives(ctx);
         drawEmpHud(ctx);
         drawAnodeHud(ctx);
+        drawApertureHud(ctx);
         drawStatsPanel(ctx);
         drawCanvasTelemetry();
         drawHudFeedback(ctx, width);
@@ -6267,6 +6741,7 @@
             checkAnodeCollisions();
             checkAllRingsAligned();
             checkTriangulation();
+            updateApertureState();
             detectTarget();
             updateObjectives();
             validateChallenge();
