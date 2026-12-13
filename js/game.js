@@ -28,6 +28,8 @@
         initialTimerSeconds: 180,
         maxLives: 3,
         initialTargets: 3,
+        initialSelectedRing: 0,
+        manualRotationSpeed: 1.8,
         logicalWidth: 1200,
         logicalHeight: 700,
         minorGridStep: 40,
@@ -150,7 +152,8 @@
         starRadius: 24,
         cachedWidth: 0,
         cachedHeight: 0,
-        rings: ASTROLABE_RING_BLUEPRINTS.map((spec) => ({
+        selectedRingIndex: GAME_CONFIG.initialSelectedRing,
+        rings: ASTROLABE_RING_BLUEPRINTS.map((spec, index) => ({
             id: spec.id,
             label: spec.label,
             radiusRatio: spec.radiusRatio,
@@ -165,10 +168,23 @@
             direction: spec.direction,
             targetAngle: 0,
             tolerance: 0.08,
-            isSelected: false,
+            isSelected: index === GAME_CONFIG.initialSelectedRing,
             isAligned: false,
             isLocked: false
         }))
+    };
+
+    /**
+     * Keyboard and mouse interaction state (kept separate from rendering and gameState).
+     */
+    const inputState = {
+        keysPressed: {
+            left: false,
+            right: false
+        },
+        isDragging: false,
+        dragRingIndex: -1,
+        lastDragAngle: 0
     };
 
     /**
@@ -290,6 +306,8 @@
      * Resets astrolabe ring rotation and alignment flags to configured baseline values.
      */
     function resetAstrolabeModel() {
+        astrolabeModel.selectedRingIndex = GAME_CONFIG.initialSelectedRing;
+
         for (let i = 0; i < astrolabeModel.rings.length; i += 1) {
             const ring = astrolabeModel.rings[i];
             const spec = ASTROLABE_RING_BLUEPRINTS[i];
@@ -297,9 +315,24 @@
             ring.rotationSpeed = spec.rotationSpeed;
             ring.direction = spec.direction;
             ring.targetAngle = 0;
-            ring.isSelected = false;
+            ring.isSelected = i === astrolabeModel.selectedRingIndex;
             ring.isAligned = false;
             ring.isLocked = false;
+        }
+    }
+
+    /**
+     * Clears transient keyboard and mouse drag flags cleanly.
+     */
+    function resetInputState() {
+        inputState.keysPressed.left = false;
+        inputState.keysPressed.right = false;
+        inputState.isDragging = false;
+        inputState.dragRingIndex = -1;
+        inputState.lastDragAngle = 0;
+
+        if (dom.canvas) {
+            dom.canvas.style.cursor = 'default';
         }
     }
 
@@ -458,9 +491,36 @@
      */
     function resetGame() {
         applyInitialGameState();
+        resetInputState();
         syncHud();
         setStatusMessage(
-            `Vacuum chamber stabilized. Astrolabe baseline initialized for Level ${gameState.currentLevel}.`
+            `Vacuum chamber stabilized. Astrolabe baseline initialized for Level ${gameState.currentLevel}. Active Ring ${astrolabeModel.selectedRingIndex + 1}/${astrolabeModel.rings.length}.`
+        );
+        render();
+    }
+
+    /**
+     * Resets the current level's timer, ring angles, selection, and input state.
+     */
+    function resetCurrentLevel() {
+        const preservedLevel = isValidLevel(gameState.currentLevel)
+            ? gameState.currentLevel
+            : GAME_CONFIG.initialLevel;
+
+        gameState.currentLevel = preservedLevel;
+        gameState.remainingTime = GAME_CONFIG.initialTimerSeconds;
+        gameState.lives = GAME_CONFIG.maxLives;
+        gameState.gameStatus = GAME_STATUS.READY;
+        gameState.isPaused = false;
+        gameState.isGameOver = false;
+        gameState.isVictory = false;
+        gameState.targetsCompleted = 0;
+
+        resetAstrolabeModel();
+        resetInputState();
+        syncHud();
+        setStatusMessage(
+            `Level ${gameState.currentLevel} reset. Ring ${astrolabeModel.selectedRingIndex + 1}/${astrolabeModel.rings.length} (${astrolabeModel.rings[astrolabeModel.selectedRingIndex].label}) selected.`
         );
         render();
     }
@@ -563,8 +623,332 @@
         }
     }
 
+    /* ======================================================================
+       RING SELECTION & INPUT MANAGEMENT (KEYBOARD & MOUSE)
+       ====================================================================== */
+
     /**
-     * Attaches UI button and browser resize event listeners once.
+     * Selects an altitude ring by index (wrapping cyclically) and highlights it.
+     * @param {number} index
+     * @returns {number} Newly selected ring index.
+     */
+    function selectRing(index) {
+        const rings = astrolabeModel.rings;
+        if (rings.length === 0 || typeof index !== 'number' || !Number.isFinite(index)) {
+            return astrolabeModel.selectedRingIndex;
+        }
+
+        const count = rings.length;
+        const nextIndex = ((Math.trunc(index) % count) + count) % count;
+        astrolabeModel.selectedRingIndex = nextIndex;
+
+        for (let i = 0; i < count; i += 1) {
+            rings[i].isSelected = i === nextIndex;
+        }
+
+        const activeRing = rings[nextIndex];
+        setStatusMessage(
+            `Ring ${nextIndex + 1}/${count} (${activeRing.label}) selected. Use Left/Right Arrows or drag ring to rotate.`
+        );
+        return nextIndex;
+    }
+
+    /**
+     * Manually rotates only the currently selected altitude ring and normalizes its angle.
+     * @param {number} deltaAngle Rotation delta in radians.
+     * @returns {boolean} True when rotation was applied.
+     */
+    function rotateSelectedRing(deltaAngle) {
+        if (typeof deltaAngle !== 'number' || !Number.isFinite(deltaAngle)) {
+            return false;
+        }
+
+        if (
+            gameState.isPaused ||
+            gameState.gameStatus === GAME_STATUS.PAUSED ||
+            gameState.isGameOver ||
+            gameState.isVictory
+        ) {
+            return false;
+        }
+
+        const ring = astrolabeModel.rings[astrolabeModel.selectedRingIndex];
+        if (!ring || ring.isLocked) {
+            return false;
+        }
+
+        ring.angle = normalizeAngle(ring.angle + deltaAngle);
+        return true;
+    }
+
+    /**
+     * Converts screen mouse coordinates to logical 1200 x 700 Canvas coordinates.
+     * @param {MouseEvent} event
+     * @returns {{x: number, y: number}|null}
+     */
+    function getLogicalMousePosition(event) {
+        if (!dom.canvas || !event) {
+            return null;
+        }
+
+        const rect = dom.canvas.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) {
+            return null;
+        }
+
+        const scaleX = GAME_CONFIG.logicalWidth / rect.width;
+        const scaleY = GAME_CONFIG.logicalHeight / rect.height;
+
+        return {
+            x: (event.clientX - rect.left) * scaleX,
+            y: (event.clientY - rect.top) * scaleY
+        };
+    }
+
+    /**
+     * Finds the altitude ring index under logical coordinates, or -1 if outside all rings.
+     * @param {number} x
+     * @param {number} y
+     * @returns {number}
+     */
+    function findRingAtPosition(x, y) {
+        const rings = astrolabeModel.rings;
+        const dx = x - astrolabeModel.centerX;
+        const dy = y - astrolabeModel.centerY;
+        const distance = Math.hypot(dx, dy);
+
+        let matchedIndex = -1;
+        let smallestOffset = Infinity;
+
+        for (let i = 0; i < rings.length; i += 1) {
+            const ring = rings[i];
+            const hitTolerance = Math.max(12, ring.thickness * 0.5 + 8);
+            const offset = Math.abs(distance - ring.radius);
+
+            if (offset <= hitTolerance && offset < smallestOffset) {
+                smallestOffset = offset;
+                matchedIndex = i;
+            }
+        }
+
+        return matchedIndex;
+    }
+
+    /**
+     * Returns true when keyboard focus is inside a text input or editable control.
+     * @param {EventTarget|null} target
+     * @returns {boolean}
+     */
+    function isEditableTarget(target) {
+        if (!target || typeof target.tagName !== 'string') {
+            return false;
+        }
+
+        const tag = target.tagName.toUpperCase();
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
+    }
+
+    /**
+     * Toggles pause/resume gameplay (starting from READY if not yet started).
+     */
+    function togglePauseState() {
+        if (gameState.gameStatus === GAME_STATUS.READY) {
+            startGame();
+            return;
+        }
+
+        if (gameState.gameStatus === GAME_STATUS.PLAYING) {
+            pauseGame();
+            return;
+        }
+
+        if (gameState.gameStatus === GAME_STATUS.PAUSED) {
+            resumeGame();
+        }
+    }
+
+    /**
+     * Handles keyboard press controls for ring selection, rotation, pause, and level reset.
+     * @param {KeyboardEvent} event
+     */
+    function handleKeyDown(event) {
+        if (!event || isEditableTarget(event.target)) {
+            return;
+        }
+
+        if (event.ctrlKey || event.metaKey || event.altKey) {
+            return;
+        }
+
+        const key = event.key;
+
+        if (key === 'ArrowLeft') {
+            event.preventDefault();
+            inputState.keysPressed.left = true;
+            return;
+        }
+
+        if (key === 'ArrowRight') {
+            event.preventDefault();
+            inputState.keysPressed.right = true;
+            return;
+        }
+
+        if (key === 'ArrowUp') {
+            event.preventDefault();
+            if (!event.repeat) {
+                selectRing(astrolabeModel.selectedRingIndex + 1);
+            }
+            return;
+        }
+
+        if (key === 'ArrowDown') {
+            event.preventDefault();
+            if (!event.repeat) {
+                selectRing(astrolabeModel.selectedRingIndex - 1);
+            }
+            return;
+        }
+
+        if (key === ' ' || event.code === 'Space') {
+            event.preventDefault();
+            if (!event.repeat) {
+                togglePauseState();
+            }
+            return;
+        }
+
+        if (key === 'r' || key === 'R') {
+            if (!event.repeat) {
+                resetCurrentLevel();
+            }
+        }
+    }
+
+    /**
+     * Handles keyboard release events to stop continuous arrow rotation cleanly.
+     * @param {KeyboardEvent} event
+     */
+    function handleKeyUp(event) {
+        if (!event) {
+            return;
+        }
+
+        if (event.key === 'ArrowLeft') {
+            inputState.keysPressed.left = false;
+        } else if (event.key === 'ArrowRight') {
+            inputState.keysPressed.right = false;
+        }
+    }
+
+    /**
+     * Handles mouse down on the canvas to select a ring and begin click-and-drag rotation.
+     * @param {MouseEvent} event
+     */
+    function handleMouseDown(event) {
+        if (!event || event.button !== 0) {
+            return;
+        }
+
+        const pos = getLogicalMousePosition(event);
+        if (!pos) {
+            return;
+        }
+
+        const hitRingIndex = findRingAtPosition(pos.x, pos.y);
+        if (hitRingIndex === -1) {
+            return;
+        }
+
+        selectRing(hitRingIndex);
+
+        if (
+            gameState.isPaused ||
+            gameState.gameStatus === GAME_STATUS.PAUSED ||
+            gameState.isGameOver ||
+            gameState.isVictory
+        ) {
+            return;
+        }
+
+        inputState.isDragging = true;
+        inputState.dragRingIndex = hitRingIndex;
+        inputState.lastDragAngle = Math.atan2(
+            pos.y - astrolabeModel.centerY,
+            pos.x - astrolabeModel.centerX
+        );
+
+        if (dom.canvas) {
+            dom.canvas.style.cursor = 'grabbing';
+        }
+    }
+
+    /**
+     * Handles mouse move for responsive hover cursors and click-and-drag ring rotation.
+     * @param {MouseEvent} event
+     */
+    function handleMouseMove(event) {
+        if (!event || !dom.canvas) {
+            return;
+        }
+
+        const pos = getLogicalMousePosition(event);
+        if (!pos) {
+            return;
+        }
+
+        if (!inputState.isDragging) {
+            if (event.target === dom.canvas) {
+                const hoverIndex = findRingAtPosition(pos.x, pos.y);
+                dom.canvas.style.cursor = hoverIndex !== -1 ? 'pointer' : 'default';
+            }
+            return;
+        }
+
+        if (
+            gameState.isPaused ||
+            gameState.gameStatus === GAME_STATUS.PAUSED ||
+            gameState.isGameOver ||
+            gameState.isVictory
+        ) {
+            handleMouseUp();
+            return;
+        }
+
+        const currentPointerAngle = Math.atan2(
+            pos.y - astrolabeModel.centerY,
+            pos.x - astrolabeModel.centerX
+        );
+
+        let deltaAngle = currentPointerAngle - inputState.lastDragAngle;
+        if (deltaAngle > Math.PI) {
+            deltaAngle -= TWO_PI;
+        } else if (deltaAngle < -Math.PI) {
+            deltaAngle += TWO_PI;
+        }
+
+        rotateSelectedRing(deltaAngle);
+        inputState.lastDragAngle = currentPointerAngle;
+    }
+
+    /**
+     * Ends active mouse click-and-drag rotation cleanly.
+     */
+    function handleMouseUp() {
+        if (!inputState.isDragging) {
+            return;
+        }
+
+        inputState.isDragging = false;
+        inputState.dragRingIndex = -1;
+
+        if (dom.canvas) {
+            dom.canvas.style.cursor = 'default';
+        }
+    }
+
+    /**
+     * Attaches UI button, keyboard, mouse, and browser resize event listeners once.
      */
     function bindEvents() {
         if (renderState.eventsBound) {
@@ -572,22 +956,39 @@
         }
 
         if (dom.btnStandby) {
-            dom.btnStandby.addEventListener('click', () => {
+            dom.btnStandby.addEventListener('click', (event) => {
+                if (event && event.detail > 0) {
+                    dom.btnStandby.blur();
+                }
                 const stateSnapshot = getCurrentGameState();
+                const activeRing = astrolabeModel.rings[astrolabeModel.selectedRingIndex];
                 setStatusMessage(
-                    `Readiness confirmed: Level ${stateSnapshot.currentLevel}/${GAME_CONFIG.totalLevels}, Score ${stateSnapshot.score}, Lives ${stateSnapshot.lives}/${GAME_CONFIG.maxLives}, Status ${stateSnapshot.gameStatus}.`
+                    `Readiness confirmed: Level ${stateSnapshot.currentLevel}/${GAME_CONFIG.totalLevels}, Score ${stateSnapshot.score}, Lives ${stateSnapshot.lives}/${GAME_CONFIG.maxLives}, Ring ${astrolabeModel.selectedRingIndex + 1}/${astrolabeModel.rings.length} (${activeRing ? activeRing.label : 'N/A'}), Status ${stateSnapshot.gameStatus}.`
                 );
             });
         }
 
         if (dom.btnGrid) {
-            dom.btnGrid.addEventListener('click', () => {
+            dom.btnGrid.addEventListener('click', (event) => {
+                if (event && event.detail > 0) {
+                    dom.btnGrid.blur();
+                }
                 renderState.showGrid = !renderState.showGrid;
                 invalidateEnvironmentCache();
                 const gridState = renderState.showGrid ? 'enabled' : 'hidden';
                 setStatusMessage(`Laboratory coordinate grid ${gridState}.`);
             });
         }
+
+        if (dom.canvas) {
+            dom.canvas.addEventListener('mousedown', handleMouseDown);
+        }
+
+        window.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('keyup', handleKeyUp);
+        window.addEventListener('mousemove', handleMouseMove);
+        window.addEventListener('mouseup', handleMouseUp);
+        window.addEventListener('blur', resetInputState);
 
         window.addEventListener('resize', () => {
             resizeCanvasDisplay();
@@ -844,9 +1245,9 @@
 
         // Top & bottom subtle telemetry console backing strips (left/right edges)
         ctx.fillStyle = 'rgba(5, 12, 24, 0.62)';
-        ctx.fillRect(m.margin + 8, m.margin + 8, 200, 76);
+        ctx.fillRect(m.margin + 8, m.margin + 8, 218, 98);
         ctx.strokeStyle = 'rgba(56, 232, 255, 0.14)';
-        ctx.strokeRect(m.margin + 8, m.margin + 8, 200, 76);
+        ctx.strokeRect(m.margin + 8, m.margin + 8, 218, 98);
 
         ctx.fillRect(width - m.margin - 208, m.margin + 8, 200, 56);
         ctx.strokeRect(width - m.margin - 208, m.margin + 8, 200, 56);
@@ -1444,17 +1845,33 @@
             ctx.arc(0, 0, ring.radius, 0, TWO_PI);
             ctx.stroke();
 
-            // Outer & inner luminous edge highlights
-            ctx.strokeStyle = 'rgba(255, 230, 168, 0.65)';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.arc(0, 0, outerEdge, 0, TWO_PI);
-            ctx.stroke();
+            // Outer & inner luminous edge highlights (intensified in cyan when ring is selected)
+            if (ring.isSelected) {
+                ctx.strokeStyle = GAME_CONFIG.colors.cyan;
+                ctx.lineWidth = 2.2;
+                ctx.shadowColor = GAME_CONFIG.colors.cyan;
+                ctx.shadowBlur = 8 + glowIntensity * 4;
+                ctx.beginPath();
+                ctx.arc(0, 0, outerEdge + 1.5, 0, TWO_PI);
+                ctx.stroke();
 
-            ctx.strokeStyle = 'rgba(56, 232, 255, 0.38)';
-            ctx.beginPath();
-            ctx.arc(0, 0, innerEdge, 0, TWO_PI);
-            ctx.stroke();
+                ctx.lineWidth = 1.6;
+                ctx.beginPath();
+                ctx.arc(0, 0, innerEdge - 1.5, 0, TWO_PI);
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+            } else {
+                ctx.strokeStyle = 'rgba(255, 230, 168, 0.65)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.arc(0, 0, outerEdge, 0, TWO_PI);
+                ctx.stroke();
+
+                ctx.strokeStyle = 'rgba(56, 232, 255, 0.38)';
+                ctx.beginPath();
+                ctx.arc(0, 0, innerEdge, 0, TWO_PI);
+                ctx.stroke();
+            }
 
             // Subtle secondary cyan calibration arc opposite the primary bearing notch
             const counterArcCenter = ring.pointerOffset + Math.PI;
@@ -1722,6 +2139,14 @@
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(`LIVES: ${gameState.lives}/${GAME_CONFIG.maxLives}`, 42, 92);
 
+        const activeRing = astrolabeModel.rings[astrolabeModel.selectedRingIndex];
+        ctx.fillStyle = GAME_CONFIG.colors.cyan;
+        ctx.fillText(
+            `RING: ${astrolabeModel.selectedRingIndex + 1}/${astrolabeModel.rings.length} (${activeRing ? activeRing.label : 'N/A'})`,
+            42,
+            114
+        );
+
         ctx.textAlign = 'right';
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(`STATUS: ${gameState.gameStatus}`, width - 42, 48);
@@ -1778,7 +2203,8 @@
 
     /**
      * Updates each altitude ring's independent rotation angle using frame-rate-independent deltaTime.
-     * Pauses ring motion when the game is paused or concluded.
+     * Applies manual keyboard rotation to the selected ring without conflicting with automatic drift,
+     * and pauses ring motion when the game is paused or concluded.
      * @param {number} deltaTime Elapsed frame time in seconds.
      */
     function updateRingRotation(deltaTime) {
@@ -1795,12 +2221,24 @@
             return;
         }
 
+        const keyDir = (inputState.keysPressed.right ? 1 : 0) - (inputState.keysPressed.left ? 1 : 0);
+        if (keyDir !== 0) {
+            rotateSelectedRing(keyDir * GAME_CONFIG.manualRotationSpeed * deltaTime);
+        }
+
+        const isManualActive = inputState.isDragging || keyDir !== 0;
         const rings = astrolabeModel.rings;
         for (let i = 0; i < rings.length; i += 1) {
             const ring = rings[i];
             if (ring.isLocked) {
                 continue;
             }
+
+            // Skip automatic drift on the selected ring while player is actively rotating it
+            if (isManualActive && i === astrolabeModel.selectedRingIndex) {
+                continue;
+            }
+
             ring.angle = normalizeAngle(
                 ring.angle + ring.rotationSpeed * ring.direction * deltaTime
             );
