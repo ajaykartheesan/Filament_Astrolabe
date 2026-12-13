@@ -37,17 +37,21 @@
             deepSpace: '#040914',
             deepNavy: '#071122',
             chamberNavy: '#0c1b33',
-            minorGridLine: 'rgba(56, 232, 255, 0.055)',
-            majorGridLine: 'rgba(56, 232, 255, 0.12)',
-            axisLine: 'rgba(56, 232, 255, 0.24)',
+            panelDark: '#060e1c',
+            panelSurface: 'rgba(10, 22, 42, 0.72)',
+            panelBevel: 'rgba(56, 232, 255, 0.16)',
+            minorGridLine: 'rgba(56, 232, 255, 0.05)',
+            majorGridLine: 'rgba(56, 232, 255, 0.11)',
+            axisLine: 'rgba(56, 232, 255, 0.22)',
             cyan: '#38e8ff',
             cyanSoft: 'rgba(56, 232, 255, 0.45)',
-            cyanDim: 'rgba(56, 232, 255, 0.22)',
+            cyanDim: 'rgba(56, 232, 255, 0.2)',
             tungstenGold: '#ffbe4d',
-            tungstenCore: '#ffe39e',
-            tungstenDim: 'rgba(255, 190, 77, 0.32)',
+            tungstenCore: '#ffe6a8',
+            tungstenDim: 'rgba(255, 190, 77, 0.3)',
             textPrimary: '#edf6ff',
-            textMuted: '#89a4c2'
+            textMuted: '#89a4c2',
+            textLabel: 'rgba(137, 164, 194, 0.62)'
         })
     });
 
@@ -68,7 +72,7 @@
     };
 
     /**
-     * Internal rendering and animation loop state (separate from gameplay state).
+     * Internal rendering, offscreen static cache, and animation loop state.
      */
     const renderState = {
         showGrid: true,
@@ -76,7 +80,10 @@
         lastFrameTime: 0,
         animationFrameId: null,
         isLoopRunning: false,
-        eventsBound: false
+        eventsBound: false,
+        envCacheCanvas: null,
+        envCacheDirty: true,
+        envCacheGridState: null
     };
 
     /**
@@ -367,6 +374,7 @@
         dom.canvas.width = GAME_CONFIG.logicalWidth;
         dom.canvas.height = GAME_CONFIG.logicalHeight;
 
+        invalidateEnvironmentCache();
         resizeCanvasDisplay();
         return true;
     }
@@ -417,6 +425,7 @@
         if (dom.btnGrid) {
             dom.btnGrid.addEventListener('click', () => {
                 renderState.showGrid = !renderState.showGrid;
+                invalidateEnvironmentCache();
                 const gridState = renderState.showGrid ? 'enabled' : 'hidden';
                 setStatusMessage(`Laboratory coordinate grid ${gridState}.`);
             });
@@ -431,8 +440,39 @@
     }
 
     /* ======================================================================
-       CANVAS RENDERING SYSTEM
+       VACUUM LABORATORY ENVIRONMENT RENDERING
        ====================================================================== */
+
+    /**
+     * Computes responsive geometric metrics from the logical canvas dimensions.
+     * @param {number} width
+     * @param {number} height
+     * @returns {Object}
+     */
+    function getEnvironmentMetrics(width, height) {
+        const minDim = Math.min(width, height);
+        const margin = Math.round(minDim * 0.031);
+        const chamberRadius = Math.round(minDim * 0.36);
+
+        return {
+            width,
+            height,
+            centerX: width * 0.5,
+            centerY: height * 0.5,
+            margin,
+            chamberRadius,
+            sideBayWidth: Math.round(width * 0.092),
+            sideBayTop: Math.round(height * 0.225),
+            sideBayBottom: Math.round(height * 0.775)
+        };
+    }
+
+    /**
+     * Marks the static offscreen environment cache dirty so it rebuilds on next render.
+     */
+    function invalidateEnvironmentCache() {
+        renderState.envCacheDirty = true;
+    }
 
     /**
      * Clears the entire logical canvas surface before drawing the next frame.
@@ -446,16 +486,12 @@
     }
 
     /**
-     * Draws the deep-space vacuum-laboratory backdrop and subtle chamber vignette.
+     * Draws the deep-space vacuum-laboratory backdrop and subtle ambient depth gradients.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
      */
-    function drawBackground() {
-        if (!dom.ctx) {
-            return;
-        }
-
-        const ctx = dom.ctx;
-        const width = GAME_CONFIG.logicalWidth;
-        const height = GAME_CONFIG.logicalHeight;
+    function drawBackground(ctx, width, height) {
         const centerX = width * 0.5;
         const centerY = height * 0.5;
 
@@ -464,39 +500,39 @@
         const chamberGradient = ctx.createRadialGradient(
             centerX,
             centerY,
-            48,
+            40,
             centerX,
             centerY,
             width * 0.68
         );
         chamberGradient.addColorStop(0, GAME_CONFIG.colors.chamberNavy);
-        chamberGradient.addColorStop(0.5, GAME_CONFIG.colors.deepNavy);
-        chamberGradient.addColorStop(0.84, GAME_CONFIG.colors.deepSpace);
+        chamberGradient.addColorStop(0.46, GAME_CONFIG.colors.deepNavy);
+        chamberGradient.addColorStop(0.82, GAME_CONFIG.colors.deepSpace);
         chamberGradient.addColorStop(1, GAME_CONFIG.colors.voidBlack);
 
         ctx.fillStyle = chamberGradient;
         ctx.fillRect(0, 0, width, height);
 
         const cyanGlow = ctx.createRadialGradient(
-            width * 0.22,
-            height * 0.2,
+            width * 0.16,
+            height * 0.18,
             10,
-            width * 0.22,
-            height * 0.2,
-            320
+            width * 0.16,
+            height * 0.18,
+            width * 0.3
         );
-        cyanGlow.addColorStop(0, 'rgba(56, 232, 255, 0.05)');
+        cyanGlow.addColorStop(0, 'rgba(56, 232, 255, 0.055)');
         cyanGlow.addColorStop(1, 'rgba(56, 232, 255, 0)');
         ctx.fillStyle = cyanGlow;
         ctx.fillRect(0, 0, width, height);
 
         const tungstenAmbient = ctx.createRadialGradient(
-            width * 0.78,
-            height * 0.8,
+            width * 0.84,
+            height * 0.82,
             10,
-            width * 0.78,
-            height * 0.8,
-            340
+            width * 0.84,
+            height * 0.82,
+            width * 0.3
         );
         tungstenAmbient.addColorStop(0, 'rgba(255, 190, 77, 0.045)');
         tungstenAmbient.addColorStop(1, 'rgba(255, 190, 77, 0)');
@@ -507,16 +543,16 @@
     }
 
     /**
-     * Draws scientific coordinate grid lines and optical center axes.
+     * Draws scientific coordinate grid lines and dashed optical center axes.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
      */
-    function drawGrid() {
-        if (!dom.ctx || !renderState.showGrid) {
+    function drawGrid(ctx, width, height) {
+        if (!renderState.showGrid) {
             return;
         }
 
-        const ctx = dom.ctx;
-        const width = GAME_CONFIG.logicalWidth;
-        const height = GAME_CONFIG.logicalHeight;
         const minor = GAME_CONFIG.minorGridStep;
         const major = GAME_CONFIG.majorGridStep;
         const centerX = width * 0.5;
@@ -563,30 +599,120 @@
     }
 
     /**
-     * Draws decorative laboratory ruler ticks, corner brackets, and coordinate markings.
+     * Draws futuristic laboratory structural panels, side instrument bays, and conduits.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
      */
-    function drawCoordinateMarkings() {
-        if (!dom.ctx) {
-            return;
+    function drawLaboratoryPanels(ctx, width, height) {
+        const m = getEnvironmentMetrics(width, height);
+        const bayHeight = m.sideBayBottom - m.sideBayTop;
+        const leftBayX = m.margin + 14;
+        const rightBayX = width - m.margin - 14 - m.sideBayWidth;
+
+        ctx.save();
+
+        // Subtle outer laboratory bulkhead border
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(m.margin, m.margin, width - m.margin * 2, height - m.margin * 2);
+
+        // Structural diagonal corner gussets
+        const gusset = 44;
+        const cornerLines = [
+            [m.margin + gusset, m.margin, m.margin, m.margin + gusset],
+            [width - m.margin - gusset, m.margin, width - m.margin, m.margin + gusset],
+            [m.margin + gusset, height - m.margin, m.margin, height - m.margin - gusset],
+            [width - m.margin - gusset, height - m.margin, width - m.margin, height - m.margin - gusset]
+        ];
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.12)';
+        ctx.lineWidth = 1;
+        for (const [x1, y1, x2, y2] of cornerLines) {
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
         }
 
-        const ctx = dom.ctx;
-        const width = GAME_CONFIG.logicalWidth;
-        const height = GAME_CONFIG.logicalHeight;
-        const margin = 22;
+        // Left & right recessed vacuum instrument bays
+        const bays = [
+            { x: leftBayX, isLeft: true },
+            { x: rightBayX, isLeft: false }
+        ];
+
+        for (const bay of bays) {
+            const bayGrad = ctx.createLinearGradient(bay.x, m.sideBayTop, bay.x + m.sideBayWidth, m.sideBayBottom);
+            bayGrad.addColorStop(0, 'rgba(8, 18, 36, 0.84)');
+            bayGrad.addColorStop(1, 'rgba(3, 8, 18, 0.92)');
+
+            ctx.fillStyle = bayGrad;
+            ctx.fillRect(bay.x, m.sideBayTop, m.sideBayWidth, bayHeight);
+
+            ctx.strokeStyle = GAME_CONFIG.colors.panelBevel;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bay.x, m.sideBayTop, m.sideBayWidth, bayHeight);
+
+            // Inner division seam and tungsten accent bar
+            const barX = bay.isLeft ? bay.x + m.sideBayWidth - 5 : bay.x + 2;
+            ctx.fillStyle = 'rgba(255, 190, 77, 0.25)';
+            ctx.fillRect(barX, m.sideBayTop + 18, 3, bayHeight - 36);
+
+            // Horizontal vacuum-tube conduit traces connecting bays toward outer chamber rim
+            const conduitStartX = bay.isLeft ? bay.x + m.sideBayWidth : bay.x;
+            const conduitEndX = bay.isLeft
+                ? m.centerX - m.chamberRadius - 12
+                : m.centerX + m.chamberRadius + 12;
+
+            ctx.strokeStyle = 'rgba(56, 232, 255, 0.18)';
+            ctx.lineWidth = 1.5;
+            for (const offsetY of [-44, 0, 44]) {
+                const cy = m.centerY + offsetY;
+                ctx.beginPath();
+                ctx.moveTo(conduitStartX, cy);
+                ctx.lineTo(conduitEndX, cy);
+                ctx.stroke();
+            }
+
+            // Corner rivet dots on bay frame
+            ctx.fillStyle = 'rgba(137, 164, 194, 0.35)';
+            for (const rx of [bay.x + 7, bay.x + m.sideBayWidth - 7]) {
+                for (const ry of [m.sideBayTop + 7, m.sideBayBottom - 7]) {
+                    ctx.beginPath();
+                    ctx.arc(rx, ry, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+        }
+
+        // Top & bottom subtle telemetry console backing strips (left/right edges)
+        ctx.fillStyle = 'rgba(5, 12, 24, 0.62)';
+        ctx.fillRect(m.margin + 8, m.margin + 8, 200, 76);
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.14)';
+        ctx.strokeRect(m.margin + 8, m.margin + 8, 200, 76);
+
+        ctx.fillRect(width - m.margin - 208, m.margin + 8, 200, 56);
+        ctx.strokeRect(width - m.margin - 208, m.margin + 8, 200, 56);
+
+        ctx.restore();
+    }
+
+    /**
+     * Draws corner calibration brackets and X/Y coordinate ruler markings.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     */
+    function drawCoordinateMarkings(ctx, width, height) {
+        const m = getEnvironmentMetrics(width, height);
         const bracketArm = 26;
 
         ctx.save();
 
-        ctx.strokeStyle = 'rgba(56, 232, 255, 0.14)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(margin, margin, width - margin * 2, height - margin * 2);
-
         const corners = [
-            [margin, margin, 1, 1, GAME_CONFIG.colors.cyanSoft],
-            [width - margin, margin, -1, 1, GAME_CONFIG.colors.tungstenDim],
-            [margin, height - margin, 1, -1, GAME_CONFIG.colors.tungstenDim],
-            [width - margin, height - margin, -1, -1, GAME_CONFIG.colors.cyanSoft]
+            [m.margin, m.margin, 1, 1, GAME_CONFIG.colors.cyanSoft],
+            [width - m.margin, m.margin, -1, 1, GAME_CONFIG.colors.tungstenDim],
+            [m.margin, height - m.margin, 1, -1, GAME_CONFIG.colors.tungstenDim],
+            [width - m.margin, height - m.margin, -1, -1, GAME_CONFIG.colors.cyanSoft]
         ];
 
         ctx.lineWidth = 2;
@@ -601,117 +727,369 @@
 
         ctx.font = '600 10px "Cascadia Code", "Consolas", monospace';
         ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(137, 164, 194, 0.55)';
-        ctx.strokeStyle = 'rgba(56, 232, 255, 0.25)';
+        ctx.fillStyle = GAME_CONFIG.colors.textLabel;
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.24)';
         ctx.lineWidth = 1;
 
         for (let x = GAME_CONFIG.majorGridStep; x < width - 60; x += GAME_CONFIG.majorGridStep) {
             ctx.beginPath();
-            ctx.moveTo(x, margin);
-            ctx.lineTo(x, margin + 7);
-            ctx.moveTo(x, height - margin);
-            ctx.lineTo(x, height - margin - 7);
+            ctx.moveTo(x, m.margin);
+            ctx.lineTo(x, m.margin + 7);
+            ctx.moveTo(x, height - m.margin);
+            ctx.lineTo(x, height - m.margin - 7);
             ctx.stroke();
 
-            ctx.fillText(String(x).padStart(4, '0'), x, height - margin - 11);
+            ctx.fillText(String(x).padStart(4, '0'), x, height - m.margin - 11);
         }
 
         ctx.textAlign = 'left';
         for (let y = GAME_CONFIG.majorGridStep; y < height - 40; y += GAME_CONFIG.majorGridStep) {
             ctx.beginPath();
-            ctx.moveTo(margin, y);
-            ctx.lineTo(margin + 7, y);
-            ctx.moveTo(width - margin, y);
-            ctx.lineTo(width - margin - 7, y);
+            ctx.moveTo(m.margin, y);
+            ctx.lineTo(m.margin + 7, y);
+            ctx.moveTo(width - m.margin, y);
+            ctx.lineTo(width - m.margin - 7, y);
             ctx.stroke();
 
-            ctx.fillText(String(y).padStart(3, '0'), margin + 11, y + 3);
+            ctx.fillText(String(y).padStart(3, '0'), m.margin + 11, y + 3);
         }
 
         ctx.restore();
     }
 
     /**
-     * Draws the centered static astrolabe placeholder until ring mechanics are added.
-     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     * Draws vertical instrument scales and bottom optical calibration reference bars.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
      */
-    function drawAstrolabePlaceholder(glowIntensity) {
-        if (!dom.ctx) {
-            return;
-        }
-
-        const ctx = dom.ctx;
-        const centerX = GAME_CONFIG.logicalWidth * 0.5;
-        const centerY = GAME_CONFIG.logicalHeight * 0.5;
+    function drawMeasurementScales(ctx, width, height) {
+        const m = getEnvironmentMetrics(width, height);
+        const leftBayX = m.margin + 14;
+        const rightBayX = width - m.margin - 14 - m.sideBayWidth;
 
         ctx.save();
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.28)';
+        ctx.lineWidth = 1;
 
-        const aura = ctx.createRadialGradient(centerX, centerY, 14, centerX, centerY, 225);
-        aura.addColorStop(0, `rgba(255, 190, 77, ${0.14 + glowIntensity * 0.08})`);
-        aura.addColorStop(0.52, 'rgba(56, 232, 255, 0.06)');
-        aura.addColorStop(1, 'rgba(2, 5, 11, 0)');
-        ctx.fillStyle = aura;
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, 225, 0, Math.PI * 2);
-        ctx.fill();
+        // Left & right bay graduated scale ticks
+        const scaleStartY = m.sideBayTop + 54;
+        const scaleEndY = m.sideBayBottom - 54;
+        const tickCount = 14;
+        const stepY = (scaleEndY - scaleStartY) / tickCount;
 
-        ctx.strokeStyle = GAME_CONFIG.colors.cyanDim;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, 192, 0, Math.PI * 2);
-        ctx.stroke();
+        for (let i = 0; i <= tickCount; i += 1) {
+            const y = scaleStartY + i * stepY;
+            const isMajor = i % 2 === 0;
+            const tickLen = isMajor ? 16 : 9;
 
-        ctx.save();
-        ctx.strokeStyle = GAME_CONFIG.colors.cyanSoft;
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([8, 8]);
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, 154, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+            ctx.strokeStyle = isMajor ? 'rgba(56, 232, 255, 0.38)' : 'rgba(137, 164, 194, 0.24)';
 
-        ctx.save();
-        ctx.strokeStyle = GAME_CONFIG.colors.tungstenGold;
-        ctx.lineWidth = 2.5;
-        ctx.shadowColor = GAME_CONFIG.colors.tungstenGold;
-        ctx.shadowBlur = 12 + glowIntensity * 8;
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, 108, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.strokeStyle = 'rgba(237, 246, 255, 0.32)';
-        ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, 60, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.strokeStyle = GAME_CONFIG.colors.cyan;
-        ctx.lineWidth = 2;
-        for (let i = 0; i < 12; i += 1) {
-            const angle = (i * Math.PI) / 6;
-            const innerR = i % 3 === 0 ? 176 : 184;
-            const outerR = 198;
+            // Left bay ticks
             ctx.beginPath();
-            ctx.moveTo(centerX + Math.cos(angle) * innerR, centerY + Math.sin(angle) * innerR);
-            ctx.lineTo(centerX + Math.cos(angle) * outerR, centerY + Math.sin(angle) * outerR);
+            ctx.moveTo(leftBayX + 14, y);
+            ctx.lineTo(leftBayX + 14 + tickLen, y);
+            ctx.stroke();
+
+            // Right bay ticks
+            ctx.beginPath();
+            ctx.moveTo(rightBayX + m.sideBayWidth - 14, y);
+            ctx.lineTo(rightBayX + m.sideBayWidth - 14 - tickLen, y);
             ctx.stroke();
         }
 
+        // Bottom central calibration ruler bar
+        const rulerHalfWidth = Math.round(m.chamberRadius * 0.72);
+        const rulerY = height - m.margin - 26;
+        ctx.strokeStyle = 'rgba(255, 190, 77, 0.28)';
+        ctx.beginPath();
+        ctx.moveTo(m.centerX - rulerHalfWidth, rulerY);
+        ctx.lineTo(m.centerX + rulerHalfWidth, rulerY);
+        for (let offset = -rulerHalfWidth; offset <= rulerHalfWidth; offset += 24) {
+            const tickH = offset === 0 ? 8 : 4;
+            ctx.moveTo(m.centerX + offset, rulerY - tickH);
+            ctx.lineTo(m.centerX + offset, rulerY + 2);
+        }
+        ctx.stroke();
+
+        ctx.restore();
+    }
+
+    /**
+     * Draws small decorative technical labels around the laboratory perimeter.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     */
+    function drawTechnicalLabels(ctx, width, height) {
+        const m = getEnvironmentMetrics(width, height);
+        const leftBayX = m.margin + 14;
+        const rightBayX = width - m.margin - 14 - m.sideBayWidth;
+
         ctx.save();
-        ctx.fillStyle = GAME_CONFIG.colors.tungstenCore;
+        ctx.font = '600 10px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = GAME_CONFIG.colors.textLabel;
+
+        // Left bay labels
+        ctx.textAlign = 'left';
+        ctx.fillText('BUS-A // HV', leftBayX + 12, m.sideBayTop + 26);
+        ctx.fillText('TORR SCALE', leftBayX + 12, m.sideBayBottom - 16);
+
+        // Right bay labels
+        ctx.textAlign = 'right';
+        ctx.fillText('OPT-REF // 01', rightBayX + m.sideBayWidth - 12, m.sideBayTop + 26);
+        ctx.fillText('DRIFT CAL', rightBayX + m.sideBayWidth - 12, m.sideBayBottom - 16);
+
+        // Bottom-left chamber vacuum specification
+        ctx.textAlign = 'left';
+        ctx.fillText('VACUUM: 1.4E-7 TORR // THERMAL: 293.1K', m.margin + 18, height - m.margin - 14);
+
+        // Top & bottom optical chamber labels
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(56, 232, 255, 0.45)';
+        ctx.fillText('OPTICAL-AXIS 00.0°', m.centerX, m.margin + 22);
+
+        ctx.fillStyle = GAME_CONFIG.colors.textLabel;
+        ctx.fillText('OPTICAL CHAMBER 01 // FOCAL APERTURE', m.centerX, m.centerY + m.chamberRadius + 24);
+
+        ctx.restore();
+    }
+
+    /**
+     * Draws the centered optical chamber structure and uncluttered concentric reference circles.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     */
+    function drawOpticalChamber(ctx, width, height) {
+        const m = getEnvironmentMetrics(width, height);
+        const { centerX, centerY, chamberRadius } = m;
+
+        ctx.save();
+
+        // Recessed optical aperture backing gradient
+        const chamberWell = ctx.createRadialGradient(
+            centerX,
+            centerY,
+            chamberRadius * 0.15,
+            centerX,
+            centerY,
+            chamberRadius
+        );
+        chamberWell.addColorStop(0, 'rgba(13, 30, 56, 0.72)');
+        chamberWell.addColorStop(0.68, 'rgba(6, 15, 30, 0.88)');
+        chamberWell.addColorStop(1, 'rgba(2, 6, 14, 0.96)');
+
+        ctx.fillStyle = chamberWell;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, chamberRadius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Outer structural flange & rim
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.28)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, chamberRadius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 190, 77, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, chamberRadius + 8, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Static perimeter azimuth ticks (every 5 degrees)
+        for (let deg = 0; deg < 360; deg += 5) {
+            const rad = (deg * Math.PI) / 180;
+            const isMajor = deg % 30 === 0;
+            const isCardinal = deg % 90 === 0;
+            const innerR = chamberRadius - (isCardinal ? 16 : isMajor ? 11 : 6);
+            const outerR = chamberRadius - 1;
+
+            ctx.strokeStyle = isCardinal
+                ? GAME_CONFIG.colors.tungstenGold
+                : isMajor
+                    ? 'rgba(56, 232, 255, 0.55)'
+                    : 'rgba(56, 232, 255, 0.2)';
+            ctx.lineWidth = isCardinal ? 2 : 1;
+
+            ctx.beginPath();
+            ctx.moveTo(centerX + Math.cos(rad) * innerR, centerY + Math.sin(rad) * innerR);
+            ctx.lineTo(centerX + Math.cos(rad) * outerR, centerY + Math.sin(rad) * outerR);
+            ctx.stroke();
+        }
+
+        // Cardinal mounting clamps around chamber flange
+        for (let i = 0; i < 4; i += 1) {
+            const angle = (i * Math.PI) / 2;
+            const cx = centerX + Math.cos(angle) * (chamberRadius + 4);
+            const cy = centerY + Math.sin(angle) * (chamberRadius + 4);
+
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(angle);
+            ctx.fillStyle = '#0b182e';
+            ctx.strokeStyle = 'rgba(56, 232, 255, 0.42)';
+            ctx.lineWidth = 1.5;
+            ctx.fillRect(-7, -10, 14, 20);
+            ctx.strokeRect(-7, -10, 14, 20);
+            ctx.restore();
+        }
+
+        // Subtle static concentric reference circles (leaving interior open for future astrolabe)
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.24)';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([8, 8]);
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, Math.round(chamberRadius * 0.78), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.strokeStyle = 'rgba(255, 190, 77, 0.26)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, Math.round(chamberRadius * 0.55), 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(237, 246, 255, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, Math.round(chamberRadius * 0.26), 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.restore();
+    }
+
+    /**
+     * Builds or refreshes the cached offscreen canvas containing all static laboratory layers.
+     * @returns {HTMLCanvasElement|null}
+     */
+    function getStaticEnvironmentCanvas() {
+        const width = GAME_CONFIG.logicalWidth;
+        const height = GAME_CONFIG.logicalHeight;
+
+        if (
+            !renderState.envCacheDirty &&
+            renderState.envCacheCanvas &&
+            renderState.envCacheGridState === renderState.showGrid
+        ) {
+            return renderState.envCacheCanvas;
+        }
+
+        if (typeof document.createElement !== 'function') {
+            return null;
+        }
+
+        if (!renderState.envCacheCanvas) {
+            const offscreen = document.createElement('canvas');
+            if (!offscreen || typeof offscreen.getContext !== 'function') {
+                return null;
+            }
+            offscreen.width = width;
+            offscreen.height = height;
+            renderState.envCacheCanvas = offscreen;
+        }
+
+        const offCtx = renderState.envCacheCanvas.getContext('2d');
+        if (!offCtx) {
+            return null;
+        }
+
+        offCtx.clearRect(0, 0, width, height);
+        drawBackground(offCtx, width, height);
+        drawGrid(offCtx, width, height);
+        drawLaboratoryPanels(offCtx, width, height);
+        drawCoordinateMarkings(offCtx, width, height);
+        drawMeasurementScales(offCtx, width, height);
+        drawTechnicalLabels(offCtx, width, height);
+        drawOpticalChamber(offCtx, width, height);
+
+        renderState.envCacheDirty = false;
+        renderState.envCacheGridState = renderState.showGrid;
+        return renderState.envCacheCanvas;
+    }
+
+    /**
+     * Draws dynamic ambient chamber illumination and the central tungsten-gold light source.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawChamberLighting(ctx, width, height, glowIntensity) {
+        const m = getEnvironmentMetrics(width, height);
+        const { centerX, centerY, chamberRadius } = m;
+
+        ctx.save();
+
+        // Gentle warm tungsten-gold ambient glow across the focal chamber
+        const ambientGlow = ctx.createRadialGradient(
+            centerX,
+            centerY,
+            8,
+            centerX,
+            centerY,
+            chamberRadius * 0.92
+        );
+        ambientGlow.addColorStop(0, `rgba(255, 210, 120, ${0.14 + glowIntensity * 0.06})`);
+        ambientGlow.addColorStop(0.32, `rgba(255, 190, 77, ${0.06 + glowIntensity * 0.03})`);
+        ambientGlow.addColorStop(0.7, 'rgba(56, 232, 255, 0.035)');
+        ambientGlow.addColorStop(1, 'rgba(2, 5, 11, 0)');
+
+        ctx.fillStyle = ambientGlow;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, chamberRadius * 0.92, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Central filament light source halo & core
+        ctx.strokeStyle = `rgba(255, 190, 77, ${0.42 + glowIntensity * 0.25})`;
+        ctx.lineWidth = 1.75;
         ctx.shadowColor = GAME_CONFIG.colors.tungstenGold;
+        ctx.shadowBlur = 10 + glowIntensity * 6;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, 18, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = GAME_CONFIG.colors.tungstenCore;
         ctx.shadowBlur = 16 + glowIntensity * 8;
         ctx.beginPath();
-        ctx.arc(centerX, centerY, 7.5, 0, Math.PI * 2);
+        ctx.arc(centerX, centerY, 6.5, 0, Math.PI * 2);
         ctx.fill();
+
         ctx.restore();
+    }
 
-        ctx.fillStyle = GAME_CONFIG.colors.textMuted;
-        ctx.font = '600 12px "Cascadia Code", "Consolas", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('ASTROLABE PLACEHOLDER // STANDBY', centerX, centerY + 234);
+    /**
+     * Draws glowing status indicator LEDs on the side laboratory bays.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawLaboratoryIndicators(ctx, width, height, glowIntensity) {
+        const m = getEnvironmentMetrics(width, height);
+        const leftBayX = m.margin + 14;
+        const rightBayX = width - m.margin - 14 - m.sideBayWidth;
 
+        const indicators = [
+            { x: leftBayX + 20, y: m.sideBayTop + 40, color: GAME_CONFIG.colors.cyan, alpha: 0.65 + glowIntensity * 0.3 },
+            { x: leftBayX + 34, y: m.sideBayTop + 40, color: GAME_CONFIG.colors.tungstenGold, alpha: 0.7 + (1 - glowIntensity) * 0.25 },
+            { x: leftBayX + 48, y: m.sideBayTop + 40, color: GAME_CONFIG.colors.cyan, alpha: 0.45 },
+            { x: rightBayX + m.sideBayWidth - 20, y: m.sideBayTop + 40, color: GAME_CONFIG.colors.tungstenGold, alpha: 0.7 + glowIntensity * 0.25 },
+            { x: rightBayX + m.sideBayWidth - 34, y: m.sideBayTop + 40, color: GAME_CONFIG.colors.cyan, alpha: 0.65 + (1 - glowIntensity) * 0.3 },
+            { x: rightBayX + m.sideBayWidth - 48, y: m.sideBayTop + 40, color: GAME_CONFIG.colors.cyan, alpha: 0.45 }
+        ];
+
+        ctx.save();
+        for (const led of indicators) {
+            ctx.globalAlpha = led.alpha;
+            ctx.fillStyle = led.color;
+            ctx.shadowColor = led.color;
+            ctx.shadowBlur = 8;
+            ctx.beginPath();
+            ctx.arc(led.x, led.y, 3, 0, Math.PI * 2);
+            ctx.fill();
+        }
         ctx.restore();
     }
 
@@ -732,19 +1110,19 @@
 
         ctx.textAlign = 'left';
         ctx.fillStyle = GAME_CONFIG.colors.cyan;
-        ctx.fillText(`LEVEL: ${gameState.currentLevel}/${GAME_CONFIG.totalLevels}`, 40, 48);
+        ctx.fillText(`LEVEL: ${gameState.currentLevel}/${GAME_CONFIG.totalLevels}`, 42, 48);
 
         ctx.fillStyle = GAME_CONFIG.colors.tungstenGold;
-        ctx.fillText(`SCORE: ${gameState.score}`, 40, 70);
+        ctx.fillText(`SCORE: ${gameState.score}`, 42, 70);
 
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
-        ctx.fillText(`LIVES: ${gameState.lives}/${GAME_CONFIG.maxLives}`, 40, 92);
+        ctx.fillText(`LIVES: ${gameState.lives}/${GAME_CONFIG.maxLives}`, 42, 92);
 
         ctx.textAlign = 'right';
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
-        ctx.fillText(`STATUS: ${gameState.gameStatus}`, width - 40, 48);
+        ctx.fillText(`STATUS: ${gameState.gameStatus}`, width - 42, 48);
         ctx.fillStyle = GAME_CONFIG.colors.cyan;
-        ctx.fillText(`TIMER: ${formatTime(gameState.remainingTime)}`, width - 40, 70);
+        ctx.fillText(`TIMER: ${formatTime(gameState.remainingTime)}`, width - 42, 70);
 
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(
@@ -757,20 +1135,35 @@
     }
 
     /**
-     * Master rendering pass for the laboratory chamber and astrolabe viewport.
+     * Master rendering pass for the vacuum laboratory environment and telemetry.
      */
     function render() {
         if (!dom.ctx || !dom.canvas) {
             return;
         }
 
+        const width = GAME_CONFIG.logicalWidth;
+        const height = GAME_CONFIG.logicalHeight;
         const glowIntensity = 0.5 + 0.5 * Math.sin(renderState.glowPhase);
 
         clearCanvas();
-        drawBackground();
-        drawGrid();
-        drawCoordinateMarkings();
-        drawAstrolabePlaceholder(glowIntensity);
+
+        const cachedEnv = getStaticEnvironmentCanvas();
+        if (cachedEnv) {
+            dom.ctx.drawImage(cachedEnv, 0, 0);
+        } else {
+            // Fallback path when offscreen canvas caching is unavailable
+            drawBackground(dom.ctx, width, height);
+            drawGrid(dom.ctx, width, height);
+            drawLaboratoryPanels(dom.ctx, width, height);
+            drawCoordinateMarkings(dom.ctx, width, height);
+            drawMeasurementScales(dom.ctx, width, height);
+            drawTechnicalLabels(dom.ctx, width, height);
+            drawOpticalChamber(dom.ctx, width, height);
+        }
+
+        drawChamberLighting(dom.ctx, width, height, glowIntensity);
+        drawLaboratoryIndicators(dom.ctx, width, height, glowIntensity);
         drawCanvasTelemetry();
     }
 
