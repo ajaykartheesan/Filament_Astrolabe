@@ -56,6 +56,17 @@
     });
 
     /**
+     * Supported chamber thermal management states (Level 6+).
+     */
+    const THERMAL_STATUS = Object.freeze({
+        DISABLED: 'DISABLED',
+        SAFE: 'SAFE',
+        WARNING: 'WARNING',
+        CRITICAL: 'CRITICAL',
+        OVERHEATED: 'OVERHEATED'
+    });
+
+    /**
      * Supported countdown timer warning thresholds.
      */
     const TIMER_WARNING_LEVEL = Object.freeze({
@@ -104,6 +115,8 @@
             triangulationPoints: 200,
             targetDetectionPoints: 250,
             apertureLockPoints: 150,
+            thermalStabilizationPoints: 125,
+            thermalLockPoints: 150,
             maxEfficiencyBonus: 150,
             failedAttemptPenalty: 25,
             feedbackDuration: 2.5
@@ -345,7 +358,43 @@
             }),
             targetOffset: Object.freeze({ dxRatio: 0.18, dyRatio: 0.08 })
         }),
-        6: Object.freeze({ name: 'Sector VI Thermal', difficulty: 'Hard', targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.12, dyRatio: 0.17 }) }),
+        6: Object.freeze({
+            name: 'Sector VI Thermal',
+            difficulty: 'Master',
+            timeLimitSeconds: 135,
+            initialAngles: Object.freeze([(5 * Math.PI) / 6, (11 * Math.PI) / 6, Math.PI / 4]),
+            targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, (7 * Math.PI) / 6]),
+            toleranceRad: (3.5 * Math.PI) / 180,
+            triangulationTolerancePx: 20,
+            ringSpeedScale: 1.65,
+            anodeHeatScale: 1.55,
+            emp: Object.freeze({
+                initialDelaySeconds: 11,
+                cooldownSeconds: 14,
+                warningDuration: 3,
+                activeDuration: 5,
+                recoveryDuration: 2
+            }),
+            thermal: Object.freeze({
+                enabled: true,
+                initialAnodeTemps: Object.freeze([72, 80, 76]),
+                anodeHeatRates: Object.freeze([4.2, 5.1, 4.7]),
+                safeThreshold: 55,
+                warningThreshold: 65,
+                criticalThreshold: 82,
+                overheatThreshold: 98,
+                minTemp: 25,
+                maxTemp: 115,
+                requiredHoldSeconds: 4.0,
+                coolantMax: 100,
+                coolantCost: 22,
+                coolantRegenPerSec: 9.5,
+                coolantDropAmount: 22,
+                coolantCooldownSeconds: 1.2,
+                overheatPenaltyInterval: 3.0
+            }),
+            targetOffset: Object.freeze({ dxRatio: -0.12, dyRatio: 0.17 })
+        }),
         7: Object.freeze({ name: 'Dawn Apex', difficulty: 'Hard', targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.15, dyRatio: -0.15 }) })
     });
 
@@ -444,11 +493,25 @@
         ]),
         6: Object.freeze([
             Object.freeze({
-                id: 'identify_target_l6',
-                type: 'TARGET_DETECTION',
-                title: 'Triangulate Sector VI Target',
-                description: 'Synchronize altitude rings & isolate target locus',
+                id: 'thermal_stabilize_l6',
+                type: 'THERMAL_STABILIZATION',
+                title: 'Thermal Stabilization',
+                description: 'Hold safe chamber temp (<=55°C) for 4.0s via [C] vent',
                 initialStatus: OBJECTIVE_STATUS.ACTIVE
+            }),
+            Object.freeze({
+                id: 'align_rings_l6',
+                type: 'RING_ALIGNMENT',
+                title: 'Sector VI Calibration',
+                description: 'Align all 3 altitude rings within 3.5°',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
+            }),
+            Object.freeze({
+                id: 'thermal_lock_l6',
+                type: 'THERMAL_OPTICAL_LOCK',
+                title: 'Thermal Optical Lock',
+                description: 'Triangulate while SAFE (<=55°C) & press [E] to lock',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
             })
         ]),
         7: Object.freeze([
@@ -582,6 +645,31 @@
         hasAwardedApertureScore: false,
         distanceFromCentroid: Infinity,
         confirmButtonRect: null,
+        isConfirmHovered: false
+    };
+
+    /**
+     * Interactive thermal management runtime state (Level 6+).
+     */
+    const thermalState = {
+        enabled: false,
+        status: THERMAL_STATUS.DISABLED,
+        temperature: 25,
+        coolant: 100,
+        coolantMax: 100,
+        coolantCooldown: 0,
+        stabilizationTimer: 0,
+        requiredHoldSeconds: 4.0,
+        isSafe: false,
+        isStabilized: false,
+        isLockConfirmed: false,
+        hasAwardedStabilizationScore: false,
+        hasAwardedLockScore: false,
+        overheatTimer: 0,
+        ventCount: 0,
+        ventButtonRect: null,
+        confirmButtonRect: null,
+        isVentHovered: false,
         isConfirmHovered: false
     };
 
@@ -1276,9 +1364,10 @@
         initializeTimer(getConfiguredTimeLimit(gameState.currentLevel));
         resetAstrolabeModel();
         initializeAperture(gameState.currentLevel);
+        initializeAnodes();
+        initializeThermal(gameState.currentLevel);
         initializeObjectives(gameState.currentLevel);
         initializeEmp();
-        initializeAnodes();
         initializeChallengeValidation();
         initializeStats(true);
     }
@@ -1513,9 +1602,10 @@
         initializeTimer(getConfiguredTimeLimit(targetLevel));
         resetAstrolabeModel();
         initializeAperture(targetLevel);
+        initializeAnodes();
+        initializeThermal(targetLevel);
         initializeObjectives(targetLevel);
         initializeEmp();
-        initializeAnodes();
         initializeChallengeValidation();
         initializeStats(false);
         resetInputState();
@@ -2461,6 +2551,310 @@
     }
 
     /* ======================================================================
+       INTERACTIVE THERMAL MANAGEMENT SYSTEM (LEVEL 6+)
+       ====================================================================== */
+
+    /**
+     * Resolves merged thermal management configuration for the specified level.
+     * @param {number} level
+     * @returns {Object|null}
+     */
+    function getLevelThermalConfig(level) {
+        const puzzle = getLevelPuzzleConfig(level);
+        return puzzle && puzzle.thermal && puzzle.thermal.enabled ? puzzle.thermal : null;
+    }
+
+    /**
+     * Initializes or resets thermal management state and cooling resources for a level.
+     * @param {number} level
+     */
+    function initializeThermal(level) {
+        const cfg = getLevelThermalConfig(level);
+
+        thermalState.enabled = Boolean(cfg);
+        thermalState.coolantMax = cfg ? cfg.coolantMax : 100;
+        thermalState.coolant = thermalState.coolantMax;
+        thermalState.coolantCooldown = 0;
+        thermalState.stabilizationTimer = 0;
+        thermalState.requiredHoldSeconds = cfg ? cfg.requiredHoldSeconds : 4.0;
+        thermalState.isSafe = false;
+        thermalState.isStabilized = false;
+        thermalState.isLockConfirmed = false;
+        thermalState.hasAwardedStabilizationScore = false;
+        thermalState.hasAwardedLockScore = false;
+        thermalState.overheatTimer = 0;
+        thermalState.ventCount = 0;
+        thermalState.ventButtonRect = null;
+        thermalState.confirmButtonRect = null;
+        thermalState.isVentHovered = false;
+        thermalState.isConfirmHovered = false;
+
+        if (!cfg) {
+            thermalState.temperature = GAME_CONFIG.anodes.ambientTemp;
+            thermalState.status = THERMAL_STATUS.DISABLED;
+            return;
+        }
+
+        const initialTemps = Array.isArray(cfg.initialAnodeTemps)
+            ? cfg.initialAnodeTemps
+            : [76, 76, 76];
+        let sum = 0;
+        for (let i = 0; i < initialTemps.length; i += 1) {
+            sum += initialTemps[i];
+        }
+        thermalState.temperature = sum / initialTemps.length;
+        syncThermalFromAnodes();
+    }
+
+    /**
+     * Recomputes central chamber thermal temperature and status from individual anodes.
+     */
+    function syncThermalFromAnodes() {
+        const cfg = getLevelThermalConfig(gameState.currentLevel);
+        if (!thermalState.enabled || !cfg) {
+            thermalState.status = THERMAL_STATUS.DISABLED;
+            thermalState.isSafe = false;
+            return;
+        }
+
+        const anodes = anodeHazardState.anodes;
+        let sum = 0;
+        let count = 0;
+        for (let i = 0; i < anodes.length; i += 1) {
+            if (Number.isFinite(anodes[i].temperature)) {
+                sum += anodes[i].temperature;
+                count += 1;
+            }
+        }
+
+        const avgTemp = count > 0 ? sum / count : cfg.minTemp;
+        thermalState.temperature = Math.max(cfg.minTemp, Math.min(cfg.maxTemp, avgTemp));
+        thermalState.isSafe = thermalState.temperature <= cfg.safeThreshold;
+
+        if (thermalState.temperature >= cfg.overheatThreshold) {
+            thermalState.status = THERMAL_STATUS.OVERHEATED;
+        } else if (thermalState.temperature >= cfg.criticalThreshold) {
+            thermalState.status = THERMAL_STATUS.CRITICAL;
+        } else if (thermalState.temperature > cfg.safeThreshold) {
+            thermalState.status = THERMAL_STATUS.WARNING;
+        } else {
+            thermalState.status = THERMAL_STATUS.SAFE;
+        }
+    }
+
+    /**
+     * Advances coolant regeneration, cooldown timers, thermal stabilization hold progress,
+     * and overheat penalties during active gameplay. Freezes on pause, victory, and game over.
+     * @param {number} deltaTime
+     */
+    function updateThermalState(deltaTime) {
+        if (
+            !thermalState.enabled ||
+            typeof deltaTime !== 'number' ||
+            !Number.isFinite(deltaTime) ||
+            deltaTime <= 0
+        ) {
+            return;
+        }
+
+        if (!isGameplayActive() || isChallengeConcluded()) {
+            return;
+        }
+
+        const cfg = getLevelThermalConfig(gameState.currentLevel);
+        if (!cfg) {
+            return;
+        }
+
+        if (thermalState.coolantCooldown > 0) {
+            thermalState.coolantCooldown = Math.max(0, thermalState.coolantCooldown - deltaTime);
+        }
+
+        thermalState.coolant = Math.min(
+            thermalState.coolantMax,
+            thermalState.coolant + cfg.coolantRegenPerSec * deltaTime
+        );
+
+        syncThermalFromAnodes();
+
+        if (!thermalState.isStabilized) {
+            if (thermalState.isSafe) {
+                thermalState.stabilizationTimer = Math.min(
+                    thermalState.requiredHoldSeconds,
+                    thermalState.stabilizationTimer + deltaTime
+                );
+                if (thermalState.stabilizationTimer >= thermalState.requiredHoldSeconds) {
+                    thermalState.isStabilized = true;
+                    if (!thermalState.hasAwardedStabilizationScore) {
+                        thermalState.hasAwardedStabilizationScore = true;
+                        updateScore(GAME_CONFIG.scoring.thermalStabilizationPoints);
+                        showHudFeedback(
+                            `+${GAME_CONFIG.scoring.thermalStabilizationPoints} THERMAL STABILIZED`,
+                            GAME_CONFIG.colors.alignedGreen
+                        );
+                    }
+                    setStatusMessage(
+                        'THERMAL STABILIZED — Objective 1 complete! Align all 3 rings while managing chamber heat.'
+                    );
+                }
+            } else if (thermalState.stabilizationTimer > 0) {
+                thermalState.stabilizationTimer = Math.max(
+                    0,
+                    thermalState.stabilizationTimer - deltaTime * 0.6
+                );
+            }
+        }
+
+        if (thermalState.status === THERMAL_STATUS.OVERHEATED) {
+            thermalState.overheatTimer += deltaTime;
+            if (thermalState.overheatTimer >= cfg.overheatPenaltyInterval) {
+                thermalState.overheatTimer = 0;
+                recordStat('hazardCollisions', 1);
+                updateScore(-GAME_CONFIG.anodes.scorePenalty);
+                updateLives(-1);
+                showHudFeedback(
+                    `OVERHEAT! -${GAME_CONFIG.anodes.scorePenalty}pts / -1 LIFE`,
+                    GAME_CONFIG.colors.warnRed
+                );
+                if (!gameState.isGameOver) {
+                    adjustTimer(-GAME_CONFIG.timer.hazardTimePenaltySeconds);
+                }
+                if (!gameState.isGameOver) {
+                    setStatusMessage(
+                        `CHAMBER OVERHEATED (>=${cfg.overheatThreshold}°C) — Press [C] to vent coolant immediately!`
+                    );
+                }
+            }
+        } else {
+            thermalState.overheatTimer = 0;
+        }
+    }
+
+    /**
+     * Triggers an active coolant vent pulse to reduce anode and chamber temperatures.
+     * Mechanical coolant bypass remains operable even during EMP interference.
+     * @returns {boolean} True if coolant vent succeeded.
+     */
+    function ventCoolant() {
+        if (!thermalState.enabled || !isGameplayActive() || isChallengeConcluded()) {
+            return false;
+        }
+
+        const cfg = getLevelThermalConfig(gameState.currentLevel);
+        if (!cfg) {
+            return false;
+        }
+
+        if (thermalState.coolantCooldown > 0) {
+            setStatusMessage(
+                `COOLANT REPRESSURIZING — Ready in ${thermalState.coolantCooldown.toFixed(1)}s.`
+            );
+            return false;
+        }
+
+        if (thermalState.coolant < cfg.coolantCost) {
+            setStatusMessage(
+                `INSUFFICIENT COOLANT (${Math.round(thermalState.coolant)}/${cfg.coolantCost}) — Regenerating...`
+            );
+            showHudFeedback('LOW COOLANT RESERVE', GAME_CONFIG.colors.tungstenGold);
+            return false;
+        }
+
+        thermalState.coolant = Math.max(0, thermalState.coolant - cfg.coolantCost);
+        thermalState.coolantCooldown = cfg.coolantCooldownSeconds;
+        thermalState.ventCount += 1;
+
+        const span = Math.max(1, cfg.criticalThreshold - cfg.minTemp);
+        let critCount = 0;
+
+        for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
+            const anode = anodeHazardState.anodes[i];
+            anode.temperature = Math.max(cfg.minTemp, anode.temperature - cfg.coolantDropAmount);
+            anode.heatLevel = Math.max(0, Math.min(1, (anode.temperature - cfg.minTemp) / span));
+            if (anode.temperature >= cfg.criticalThreshold) {
+                anode.status = ANODE_STATUS.CRITICAL;
+                critCount += 1;
+            } else if (anode.temperature > cfg.safeThreshold) {
+                anode.status = ANODE_STATUS.HEATING;
+            } else {
+                anode.status = ANODE_STATUS.NORMAL;
+            }
+        }
+
+        anodeHazardState.criticalCount = critCount;
+        syncThermalFromAnodes();
+
+        showHudFeedback(
+            `COOLANT VENTED (-${cfg.coolantDropAmount}°C)`,
+            GAME_CONFIG.colors.cyan
+        );
+        setStatusMessage(
+            `Coolant vented — Chamber at ${Math.round(thermalState.temperature)}°C (${thermalState.status}).`
+        );
+        updateObjectives();
+        return true;
+    }
+
+    /**
+     * Confirms Level 6 Thermal Optical Lock when stabilization, rings, triangulation,
+     * and safe chamber temperature are all active. Requires explicit player confirmation.
+     * @returns {boolean} True if lock succeeded.
+     */
+    function confirmThermalOpticalLock() {
+        if (!thermalState.enabled || thermalState.isLockConfirmed) {
+            return false;
+        }
+
+        if (!isGameplayActive()) {
+            return false;
+        }
+
+        if (areControlsLocked()) {
+            setStatusMessage('SYSTEM LOCKED — EMP active. Thermal optical lock disabled.');
+            return false;
+        }
+
+        if (!thermalState.isStabilized) {
+            setStatusMessage('OBJECTIVE 1 INCOMPLETE — Stabilize chamber temperature (<=55°C for 4.0s) first.');
+            showHudFeedback('STABILIZE THERMAL FIRST', GAME_CONFIG.colors.tungstenGold);
+            return false;
+        }
+
+        if (!astrolabeModel.isPuzzleCompleted || astrolabeModel.alignedCount !== astrolabeModel.rings.length) {
+            setStatusMessage('RINGS UNALIGNED — Calibrate all 3 altitude rings within 3.5° first.');
+            return false;
+        }
+
+        if (!triangulationState.isTriangulated) {
+            setStatusMessage('TRIANGULATION INCOMPLETE — Converge star bearings on target.');
+            return false;
+        }
+
+        if (!thermalState.isSafe) {
+            const cfg = getLevelThermalConfig(gameState.currentLevel);
+            const limit = cfg ? cfg.safeThreshold : 55;
+            setStatusMessage(
+                `THERMAL OUT OF SAFE RANGE (${Math.round(thermalState.temperature)}°C > ${limit}°C) — Press [C] to cool chamber before locking!`
+            );
+            showHudFeedback(`COOL BELOW ${limit}°C TO LOCK`, GAME_CONFIG.colors.warnRed);
+            return false;
+        }
+
+        thermalState.isLockConfirmed = true;
+        thermalState.isConfirmHovered = false;
+
+        if (!thermalState.hasAwardedLockScore) {
+            thermalState.hasAwardedLockScore = true;
+            updateScore(GAME_CONFIG.scoring.thermalLockPoints);
+        }
+
+        detectTarget();
+        updateObjectives();
+        validateChallenge();
+        return true;
+    }
+
+    /* ======================================================================
        TARGET DETECTION & MISSION OBJECTIVES SYSTEM
        ====================================================================== */
 
@@ -2538,6 +2932,10 @@
             return false;
         }
 
+        if (thermalState.enabled && (!thermalState.isStabilized || !thermalState.isSafe || !thermalState.isLockConfirmed)) {
+            return false;
+        }
+
         const detectionTolerance = Math.min(
             GAME_CONFIG.targetDetectionTolerancePx,
             getLevelTriangulationTolerance(gameState.currentLevel)
@@ -2586,6 +2984,15 @@
             }
 
             if (
+                obj.type === 'THERMAL_STABILIZATION' &&
+                thermalState.enabled &&
+                thermalState.isStabilized &&
+                obj.status === OBJECTIVE_STATUS.ACTIVE
+            ) {
+                obj.status = OBJECTIVE_STATUS.COMPLETED;
+            }
+
+            if (
                 obj.type === 'RING_ALIGNMENT' &&
                 astrolabeModel.isPuzzleCompleted &&
                 astrolabeModel.alignedCount === astrolabeModel.rings.length &&
@@ -2614,6 +3021,15 @@
             }
 
             if (
+                obj.type === 'THERMAL_OPTICAL_LOCK' &&
+                thermalState.enabled &&
+                thermalState.isLockConfirmed &&
+                obj.status === OBJECTIVE_STATUS.ACTIVE
+            ) {
+                obj.status = OBJECTIVE_STATUS.COMPLETED;
+            }
+
+            if (
                 obj.type === 'TARGET_DETECTION' &&
                 missionState.targetDetected &&
                 obj.status === OBJECTIVE_STATUS.ACTIVE
@@ -2636,6 +3052,9 @@
                     nextActiveIndex = i;
                     if (
                         (objectives[i].type === 'TARGET_DETECTION' && missionState.targetDetected) ||
+                        (objectives[i].type === 'RING_ALIGNMENT' &&
+                            astrolabeModel.isPuzzleCompleted &&
+                            astrolabeModel.alignedCount === astrolabeModel.rings.length) ||
                         (objectives[i].type === 'APERTURE_ALIGNMENT' &&
                             apertureState.enabled &&
                             apertureState.isActive &&
@@ -2789,11 +3208,15 @@
     function initializeAnodes() {
         const cfg = GAME_CONFIG.anodes;
         const puzzle = getLevelPuzzleConfig(gameState.currentLevel);
+        const thermalCfg = getLevelThermalConfig(gameState.currentLevel);
         const heatScale =
             typeof puzzle.anodeHeatScale === 'number' && puzzle.anodeHeatScale > 0
                 ? puzzle.anodeHeatScale
                 : 1;
-        const span = Math.max(1, cfg.criticalTemp - cfg.ambientTemp);
+        const baseMin = thermalCfg ? thermalCfg.minTemp : cfg.ambientTemp;
+        const baseCrit = thermalCfg ? thermalCfg.criticalThreshold : cfg.criticalTemp;
+        const baseHeat = thermalCfg ? thermalCfg.safeThreshold : cfg.heatingThresholdTemp;
+        const span = Math.max(1, baseCrit - baseMin);
 
         anodeHazardState.criticalCount = 0;
         anodeHazardState.nearCriticalAnode = null;
@@ -2801,18 +3224,38 @@
         anodeHazardState.lastPenaltyAnodeId = null;
         anodeHazardState.activeCollidingAnodeIds.clear();
 
+        let critCount = 0;
         for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
             const anode = anodeHazardState.anodes[i];
             const spec = GLASS_ANODE_BLUEPRINTS[i];
-            anode.heatRate = spec.heatRate * heatScale;
-            anode.temperature = spec.initialTemp;
-            anode.heatLevel = Math.max(0, Math.min(1, (spec.initialTemp - cfg.ambientTemp) / span));
-            anode.status = spec.initialTemp >= cfg.heatingThresholdTemp
-                ? ANODE_STATUS.HEATING
-                : ANODE_STATUS.NORMAL;
+            const startTemp =
+                thermalCfg &&
+                Array.isArray(thermalCfg.initialAnodeTemps) &&
+                typeof thermalCfg.initialAnodeTemps[i] === 'number'
+                    ? thermalCfg.initialAnodeTemps[i]
+                    : spec.initialTemp;
+            const rate =
+                thermalCfg &&
+                Array.isArray(thermalCfg.anodeHeatRates) &&
+                typeof thermalCfg.anodeHeatRates[i] === 'number'
+                    ? thermalCfg.anodeHeatRates[i]
+                    : spec.heatRate * heatScale;
+
+            anode.heatRate = rate;
+            anode.temperature = startTemp;
+            anode.heatLevel = Math.max(0, Math.min(1, (startTemp - baseMin) / span));
+            if (startTemp >= baseCrit) {
+                anode.status = ANODE_STATUS.CRITICAL;
+                critCount += 1;
+            } else if (startTemp >= baseHeat) {
+                anode.status = ANODE_STATUS.HEATING;
+            } else {
+                anode.status = ANODE_STATUS.NORMAL;
+            }
             anode.criticalTimer = 0;
         }
 
+        anodeHazardState.criticalCount = critCount;
         syncAnodePositions();
     }
 
@@ -2831,7 +3274,7 @@
         }
 
         const cfg = GAME_CONFIG.anodes;
-        const tempSpan = Math.max(1, cfg.criticalTemp - cfg.ambientTemp);
+        const thermalCfg = getLevelThermalConfig(gameState.currentLevel);
 
         if (anodeHazardState.invulnerabilityTimer > 0) {
             anodeHazardState.invulnerabilityTimer = Math.max(
@@ -2840,6 +3283,40 @@
             );
         }
 
+        if (thermalCfg) {
+            const tempSpan = Math.max(1, thermalCfg.criticalThreshold - thermalCfg.minTemp);
+            let criticalCount = 0;
+
+            for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
+                const anode = anodeHazardState.anodes[i];
+                if (!Number.isFinite(anode.temperature)) {
+                    anode.temperature = thermalCfg.minTemp;
+                }
+
+                anode.temperature = Math.min(
+                    thermalCfg.maxTemp,
+                    anode.temperature + anode.heatRate * deltaTime
+                );
+                anode.heatLevel = Math.max(
+                    0,
+                    Math.min(1, (anode.temperature - thermalCfg.minTemp) / tempSpan)
+                );
+
+                if (anode.temperature >= thermalCfg.criticalThreshold) {
+                    anode.status = ANODE_STATUS.CRITICAL;
+                    criticalCount += 1;
+                } else if (anode.temperature > thermalCfg.safeThreshold) {
+                    anode.status = ANODE_STATUS.HEATING;
+                } else {
+                    anode.status = ANODE_STATUS.NORMAL;
+                }
+            }
+
+            anodeHazardState.criticalCount = criticalCount;
+            return;
+        }
+
+        const tempSpan = Math.max(1, cfg.criticalTemp - cfg.ambientTemp);
         let criticalCount = 0;
 
         for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
@@ -3205,7 +3682,11 @@
             challengeValidationState.hazardSurvived = false;
             challengeValidationState.statusLabel = 'CHALLENGE FAILED';
             challengeValidationState.failureReason =
-                gameState.lives <= 0 ? 'Anode thermal depletion' : 'Dawn timer expired';
+                gameState.lives <= 0
+                    ? (thermalState.enabled && thermalState.status === THERMAL_STATUS.OVERHEATED
+                        ? 'Chamber thermal overheat'
+                        : 'Anode thermal depletion')
+                    : 'Dawn timer expired';
             return { ...challengeValidationState };
         }
 
@@ -3260,12 +3741,16 @@
             !apertureState.enabled ||
             (apertureState.isActive && apertureState.isAligned && apertureState.isConfirmed);
 
+        const thermalValid =
+            !thermalState.enabled ||
+            (thermalState.isStabilized && thermalState.isSafe && thermalState.isLockConfirmed);
+
         challengeValidationState.ringsAligned = ringsAligned;
         challengeValidationState.triangulationValid = triangulationValid;
         challengeValidationState.targetDetected = targetDetected;
         challengeValidationState.hazardSurvived = hazardSurvived;
 
-        if (ringsAligned && triangulationValid && targetDetected && hazardSurvived && apertureValid) {
+        if (ringsAligned && triangulationValid && targetDetected && hazardSurvived && apertureValid && thermalValid) {
             handleChallengeValidated();
         } else {
             challengeValidationState.isValid = false;
@@ -3529,10 +4014,25 @@
             return;
         }
 
-        if ((key === 'e' || key === 'E' || key === 'Enter') && apertureState.enabled) {
+        if ((key === 'c' || key === 'C') && thermalState.enabled) {
             event.preventDefault();
             if (!event.repeat) {
-                confirmApertureLock();
+                ventCoolant();
+            }
+            return;
+        }
+
+        if ((key === 'e' || key === 'E' || key === 'Enter')) {
+            if (apertureState.enabled) {
+                event.preventDefault();
+                if (!event.repeat) {
+                    confirmApertureLock();
+                }
+            } else if (thermalState.enabled) {
+                event.preventDefault();
+                if (!event.repeat) {
+                    confirmThermalOpticalLock();
+                }
             }
         }
     }
@@ -3612,6 +4112,17 @@
 
             if (clickedConfirmBtn || clickedApertureReticle) {
                 confirmApertureLock();
+                return;
+            }
+        }
+
+        if (isGameplayActive() && thermalState.enabled && !isChallengeConcluded()) {
+            if (isPointInRect(pos.x, pos.y, thermalState.ventButtonRect)) {
+                ventCoolant();
+                return;
+            }
+            if (isPointInRect(pos.x, pos.y, thermalState.confirmButtonRect)) {
+                confirmThermalOpticalLock();
                 return;
             }
         }
@@ -3696,6 +4207,20 @@
                 }
             } else {
                 apertureState.isConfirmHovered = false;
+            }
+
+            if (isGameplayActive() && thermalState.enabled && !isChallengeConcluded()) {
+                const overVent = isPointInRect(pos.x, pos.y, thermalState.ventButtonRect);
+                const overThermalConfirm = isPointInRect(pos.x, pos.y, thermalState.confirmButtonRect);
+                thermalState.isVentHovered = overVent;
+                thermalState.isConfirmHovered = overThermalConfirm;
+                if (event.target === dom.canvas && (overVent || overThermalConfirm)) {
+                    dom.canvas.style.cursor = 'pointer';
+                    return;
+                }
+            } else {
+                thermalState.isVentHovered = false;
+                thermalState.isConfirmHovered = false;
             }
 
             if (event.target === dom.canvas) {
@@ -5458,6 +5983,7 @@
         );
         drawTriangulationFeedback(ctx, glowIntensity);
         drawApertureZone(ctx, glowIntensity);
+        drawCentralThermalGauge(ctx, centerX, centerY, outerRadius, glowIntensity);
         drawTargetDetectionEffects(ctx, glowIntensity);
 
         if (timerState.hasTimedOut || gameState.isGameOver || empState.status !== EMP_STATUS.INACTIVE) {
@@ -5953,6 +6479,256 @@
     }
 
     /**
+     * Draws a subtle concentric central thermal gauge arc around the astrolabe frame (Level 6+).
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} centerX
+     * @param {number} centerY
+     * @param {number} outerRadius
+     * @param {number} glowIntensity
+     */
+    function drawCentralThermalGauge(ctx, centerX, centerY, outerRadius, glowIntensity) {
+        if (!ctx || !thermalState.enabled) {
+            return;
+        }
+
+        const cfg = getLevelThermalConfig(gameState.currentLevel);
+        if (!cfg) {
+            return;
+        }
+
+        const ratio = Math.max(
+            0,
+            Math.min(1, (thermalState.temperature - cfg.minTemp) / Math.max(1, cfg.maxTemp - cfg.minTemp))
+        );
+        const gaugeR = outerRadius + 8;
+        const startAngle = Math.PI * 0.75;
+        const spanAngle = Math.PI * 1.5;
+        const endAngle = startAngle + spanAngle * ratio;
+
+        const gaugeColor =
+            thermalState.status === THERMAL_STATUS.OVERHEATED ||
+            thermalState.status === THERMAL_STATUS.CRITICAL
+                ? GAME_CONFIG.colors.warnRed
+                : thermalState.status === THERMAL_STATUS.WARNING
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : GAME_CONFIG.colors.alignedGreen;
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(137, 164, 194, 0.16)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, gaugeR, startAngle, startAngle + spanAngle);
+        ctx.stroke();
+
+        ctx.strokeStyle = gaugeColor;
+        ctx.lineWidth = 4;
+        ctx.shadowColor = gaugeColor;
+        ctx.shadowBlur = thermalState.status === THERMAL_STATUS.OVERHEATED ? 12 + glowIntensity * 4 : 6;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, gaugeR, startAngle, endAngle);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    /**
+     * Renders the interactive thermal monitor panel in the right chamber bay (Level 6+).
+     * Shows chamber temperature, stabilization timer, individual anode temps, coolant, and buttons.
+     * @param {CanvasRenderingContext2D} ctx
+     */
+    function drawThermalHud(ctx) {
+        if (!ctx || !thermalState.enabled) {
+            thermalState.ventButtonRect = null;
+            thermalState.confirmButtonRect = null;
+            return;
+        }
+
+        const cfg = getLevelThermalConfig(gameState.currentLevel);
+        if (!cfg) {
+            return;
+        }
+
+        const readyToConfirm =
+            thermalState.isStabilized &&
+            thermalState.isSafe &&
+            !thermalState.isLockConfirmed &&
+            astrolabeModel.isPuzzleCompleted &&
+            astrolabeModel.alignedCount === astrolabeModel.rings.length &&
+            triangulationState.isTriangulated &&
+            isGameplayActive() &&
+            !areControlsLocked();
+
+        const boxX = 988;
+        const boxY = 200;
+        const boxW = 174;
+        const boxH = readyToConfirm ? 268 : 238;
+
+        const statusColor =
+            thermalState.status === THERMAL_STATUS.OVERHEATED ||
+            thermalState.status === THERMAL_STATUS.CRITICAL
+                ? GAME_CONFIG.colors.warnRed
+                : thermalState.status === THERMAL_STATUS.WARNING
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : GAME_CONFIG.colors.alignedGreen;
+
+        ctx.save();
+
+        ctx.fillStyle = 'rgba(5, 12, 24, 0.88)';
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.strokeStyle =
+            thermalState.status === THERMAL_STATUS.OVERHEATED ||
+            thermalState.status === THERMAL_STATUS.CRITICAL
+                ? 'rgba(255, 107, 87, 0.5)'
+                : thermalState.isSafe
+                    ? 'rgba(61, 255, 158, 0.42)'
+                    : 'rgba(255, 190, 77, 0.35)';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+        ctx.fillStyle = statusColor;
+        ctx.fillRect(boxX + boxW - 3, boxY, 3, boxH);
+
+        ctx.font = '700 10.5px "Cascadia Code", "Consolas", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = GAME_CONFIG.colors.cyan;
+        ctx.fillText('THERMAL', boxX + 10, boxY + 19);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = statusColor;
+        ctx.fillText(thermalState.status, boxX + boxW - 10, boxY + 19);
+
+        // Central gauge reading & bar
+        ctx.textAlign = 'left';
+        ctx.font = '600 10px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = GAME_CONFIG.colors.textPrimary;
+        ctx.fillText(
+            `CHAMBER: ${Math.round(thermalState.temperature)}°C (SAFE <=${cfg.safeThreshold}°C)`,
+            boxX + 10,
+            boxY + 38
+        );
+        const tempRatio = (thermalState.temperature - cfg.minTemp) / Math.max(1, cfg.maxTemp - cfg.minTemp);
+        drawProgressBar(ctx, boxX + 10, boxY + 46, boxW - 20, 6, tempRatio, statusColor);
+
+        // Stabilization hold progress
+        ctx.fillStyle = thermalState.isStabilized ? GAME_CONFIG.colors.alignedGreen : GAME_CONFIG.colors.textMuted;
+        const stabText = thermalState.isStabilized
+            ? 'STAB: COMPLETE'
+            : `STAB: ${thermalState.stabilizationTimer.toFixed(1)}/${thermalState.requiredHoldSeconds.toFixed(1)}s`;
+        ctx.fillText(stabText, boxX + 10, boxY + 69);
+        const stabRatio = thermalState.requiredHoldSeconds > 0
+            ? thermalState.stabilizationTimer / thermalState.requiredHoldSeconds
+            : 0;
+        drawProgressBar(
+            ctx,
+            boxX + 10,
+            boxY + 76,
+            boxW - 20,
+            5,
+            thermalState.isStabilized ? 1 : stabRatio,
+            thermalState.isStabilized ? GAME_CONFIG.colors.alignedGreen : GAME_CONFIG.colors.cyan
+        );
+
+        // Individual anode temperatures
+        ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+        ctx.font = '600 9.5px "Cascadia Code", "Consolas", monospace';
+        for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
+            const anode = anodeHazardState.anodes[i];
+            const rowY = boxY + 99 + i * 16;
+            const aColor = anode.temperature >= cfg.overheatThreshold || anode.temperature >= cfg.criticalThreshold
+                ? GAME_CONFIG.colors.warnRed
+                : anode.temperature > cfg.safeThreshold
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : GAME_CONFIG.colors.alignedGreen;
+            ctx.textAlign = 'left';
+            ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+            ctx.fillText(anode.id, boxX + 10, rowY);
+            ctx.textAlign = 'right';
+            ctx.fillStyle = aColor;
+            ctx.fillText(`${Math.round(anode.temperature)}°C`, boxX + boxW - 10, rowY);
+        }
+
+        // Coolant resource & cooldown
+        const coolantRatio = thermalState.coolantMax > 0 ? thermalState.coolant / thermalState.coolantMax : 0;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = GAME_CONFIG.colors.cyan;
+        ctx.fillText(`COOLANT: ${Math.round(thermalState.coolant)}%`, boxX + 10, boxY + 153);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = thermalState.coolantCooldown > 0 ? GAME_CONFIG.colors.tungstenGold : GAME_CONFIG.colors.alignedGreen;
+        ctx.fillText(
+            thermalState.coolantCooldown > 0 ? `CD ${thermalState.coolantCooldown.toFixed(1)}s` : 'READY',
+            boxX + boxW - 10,
+            boxY + 153
+        );
+        drawProgressBar(ctx, boxX + 10, boxY + 160, boxW - 20, 6, coolantRatio, GAME_CONFIG.colors.cyan);
+
+        // Interactive Vent Coolant button
+        if (isGameplayActive() && !isChallengeConcluded()) {
+            const vRect = { x: boxX + 10, y: boxY + 178, width: boxW - 20, height: 26 };
+            thermalState.ventButtonRect = vRect;
+            const canVent = thermalState.coolantCooldown <= 0 && thermalState.coolant >= cfg.coolantCost;
+            const vHovered = thermalState.isVentHovered && canVent;
+
+            ctx.fillStyle = !canVent
+                ? 'rgba(13, 27, 51, 0.55)'
+                : vHovered
+                    ? 'rgba(56, 232, 255, 0.28)'
+                    : 'rgba(10, 34, 58, 0.92)';
+            ctx.fillRect(vRect.x, vRect.y, vRect.width, vRect.height);
+            ctx.strokeStyle = !canVent
+                ? 'rgba(137, 164, 194, 0.3)'
+                : vHovered
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : GAME_CONFIG.colors.cyan;
+            ctx.lineWidth = vHovered ? 1.6 : 1.2;
+            ctx.strokeRect(vRect.x, vRect.y, vRect.width, vRect.height);
+
+            ctx.textAlign = 'center';
+            ctx.font = '700 10px "Cascadia Code", "Consolas", monospace';
+            ctx.fillStyle = !canVent ? GAME_CONFIG.colors.textMuted : GAME_CONFIG.colors.textPrimary;
+            ctx.fillText('VENT COOLANT [C]', vRect.x + vRect.width * 0.5, vRect.y + 17);
+        } else {
+            thermalState.ventButtonRect = null;
+        }
+
+        // Optional Confirm Lock button when Objective 3 conditions are satisfied
+        if (readyToConfirm) {
+            const cRect = { x: boxX + 10, y: boxY + 214, width: boxW - 20, height: 28 };
+            thermalState.confirmButtonRect = cRect;
+            const cHovered = thermalState.isConfirmHovered;
+
+            ctx.fillStyle = cHovered ? 'rgba(61, 255, 158, 0.28)' : 'rgba(12, 42, 40, 0.92)';
+            ctx.fillRect(cRect.x, cRect.y, cRect.width, cRect.height);
+            ctx.strokeStyle = cHovered ? GAME_CONFIG.colors.tungstenGold : GAME_CONFIG.colors.alignedGreen;
+            ctx.lineWidth = cHovered ? 1.8 : 1.3;
+            ctx.strokeRect(cRect.x, cRect.y, cRect.width, cRect.height);
+
+            ctx.textAlign = 'center';
+            ctx.font = '700 10.5px "Cascadia Code", "Consolas", monospace';
+            ctx.fillStyle = cHovered ? GAME_CONFIG.colors.tungstenCore : GAME_CONFIG.colors.alignedGreen;
+            ctx.fillText('CONFIRM LOCK [E]', cRect.x + cRect.width * 0.5, cRect.y + 18);
+        } else {
+            thermalState.confirmButtonRect = null;
+            ctx.textAlign = 'left';
+            ctx.font = '500 9.5px "Cascadia Code", "Consolas", monospace';
+            ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+            ctx.fillText(
+                thermalState.isLockConfirmed
+                    ? 'Thermal Lock Confirmed'
+                    : !thermalState.isStabilized
+                        ? 'Hold <=55°C for 4.0s'
+                        : !astrolabeModel.isPuzzleCompleted
+                            ? 'Step 2: Calibrate Rings'
+                            : !thermalState.isSafe
+                                ? 'Cool <=55°C to Lock'
+                                : 'Converge Bearings',
+                boxX + 10,
+                boxY + 224
+            );
+        }
+
+        ctx.restore();
+    }
+
+    /**
      * Master HUD renderer organizing objective, hazard, EMP, stats, and telemetry panels.
      * @param {CanvasRenderingContext2D} ctx
      * @param {number} width
@@ -5962,6 +6738,7 @@
         drawEmpHud(ctx);
         drawAnodeHud(ctx);
         drawApertureHud(ctx);
+        drawThermalHud(ctx);
         drawStatsPanel(ctx);
         drawCanvasTelemetry();
         drawHudFeedback(ctx, width);
@@ -6737,6 +7514,7 @@
             missionState.scanPhase += deltaSeconds * 0.9;
             updateEmpState(deltaSeconds);
             updateAnodeHazards(deltaSeconds);
+            updateThermalState(deltaSeconds);
             updateRingRotation(deltaSeconds);
             checkAnodeCollisions();
             checkAllRingsAligned();
