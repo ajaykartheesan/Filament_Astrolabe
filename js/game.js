@@ -32,6 +32,8 @@
         manualRotationSpeed: 1.8,
         alignmentToleranceDeg: 5,
         alignmentToleranceRad: (5 * Math.PI) / 180,
+        triangulationTolerancePx: 38,
+        triangulationWarnPx: 75,
         logicalWidth: 1200,
         logicalHeight: 700,
         minorGridStep: 40,
@@ -55,6 +57,7 @@
             tungstenDim: 'rgba(255, 190, 77, 0.3)',
             alignedGreen: '#3dff9e',
             alignedGlow: 'rgba(61, 255, 158, 0.38)',
+            warnRed: 'rgba(255, 107, 87, 0.78)',
             textPrimary: '#edf6ff',
             textMuted: '#89a4c2',
             textLabel: 'rgba(137, 164, 194, 0.62)'
@@ -146,18 +149,69 @@
     }
 
     /**
-     * Configurable puzzle presets per level (target angles in radians and tolerance).
+     * Configurable puzzle presets per level (target angles in radians, tolerance, and target locus).
      * Stored separately from active ring angles so levels remain data-driven.
      */
     const LEVEL_PUZZLE_CONFIGS = Object.freeze({
-        1: Object.freeze({ targetAngles: Object.freeze([Math.PI / 3, (4 * Math.PI) / 3, (5 * Math.PI) / 3]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
-        2: Object.freeze({ targetAngles: Object.freeze([Math.PI / 2, (7 * Math.PI) / 6, (7 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
-        3: Object.freeze({ targetAngles: Object.freeze([(2 * Math.PI) / 3, (5 * Math.PI) / 4, Math.PI / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
-        4: Object.freeze({ targetAngles: Object.freeze([(5 * Math.PI) / 6, Math.PI / 3, (3 * Math.PI) / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
-        5: Object.freeze({ targetAngles: Object.freeze([(7 * Math.PI) / 6, (5 * Math.PI) / 3, Math.PI / 6]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
-        6: Object.freeze({ targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad }),
-        7: Object.freeze({ targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad })
+        1: Object.freeze({ targetAngles: Object.freeze([Math.PI / 3, (4 * Math.PI) / 3, (5 * Math.PI) / 3]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.16, dyRatio: -0.11 }) }),
+        2: Object.freeze({ targetAngles: Object.freeze([Math.PI / 2, (7 * Math.PI) / 6, (7 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.15, dyRatio: 0.13 }) }),
+        3: Object.freeze({ targetAngles: Object.freeze([(2 * Math.PI) / 3, (5 * Math.PI) / 4, Math.PI / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.14, dyRatio: 0.14 }) }),
+        4: Object.freeze({ targetAngles: Object.freeze([(5 * Math.PI) / 6, Math.PI / 3, (3 * Math.PI) / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.17, dyRatio: -0.1 }) }),
+        5: Object.freeze({ targetAngles: Object.freeze([(7 * Math.PI) / 6, (5 * Math.PI) / 3, Math.PI / 6]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.18, dyRatio: 0.08 }) }),
+        6: Object.freeze({ targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.12, dyRatio: 0.17 }) }),
+        7: Object.freeze({ targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.15, dyRatio: -0.15 }) })
     });
+
+    /**
+     * Fixed star reference blueprints positioned around the astrolabe optical chamber.
+     */
+    const STAR_REFERENCE_BLUEPRINTS = Object.freeze([
+        Object.freeze({ id: 'S-01', name: 'POLARIS', ringIndex: 0, offsetXRatio: -1.14, offsetYRatio: -0.66 }),
+        Object.freeze({ id: 'S-02', name: 'VEGA', ringIndex: 1, offsetXRatio: 1.15, offsetYRatio: -0.58 }),
+        Object.freeze({ id: 'S-03', name: 'RIGEL', ringIndex: 2, offsetXRatio: 1.05, offsetYRatio: 0.78 })
+    ]);
+
+    /**
+     * Star-bearing triangulation state (decoupled from gameState and rendering).
+     */
+    const triangulationState = {
+        stars: STAR_REFERENCE_BLUEPRINTS.map((star) => ({
+            id: star.id,
+            name: star.name,
+            ringIndex: star.ringIndex,
+            offsetXRatio: star.offsetXRatio,
+            offsetYRatio: star.offsetYRatio,
+            x: 0,
+            y: 0
+        })),
+        targetPoint: {
+            dxRatio: LEVEL_PUZZLE_CONFIGS[1].targetOffset.dxRatio,
+            dyRatio: LEVEL_PUZZLE_CONFIGS[1].targetOffset.dyRatio,
+            x: GAME_CONFIG.logicalWidth * 0.5,
+            y: GAME_CONFIG.logicalHeight * 0.5
+        },
+        rays: STAR_REFERENCE_BLUEPRINTS.map((star) => ({
+            starId: star.id,
+            ringIndex: star.ringIndex,
+            ox: 0,
+            oy: 0,
+            endX: 0,
+            endY: 0,
+            dx: 1,
+            dy: 0,
+            angle: 0,
+            distanceToTarget: Infinity,
+            isEstablished: false
+        })),
+        intersections: [],
+        convergenceCentroid: null,
+        establishedCount: 0,
+        isConverging: false,
+        isIncorrectConvergence: false,
+        isTriangulated: false,
+        cachedWidth: 0,
+        cachedHeight: 0
+    };
 
     /**
      * Structured astrolabe instrument model (decoupled from gameState and rendering).
@@ -286,6 +340,32 @@
     }
 
     /**
+     * Computes the shortest signed angular offset (angle - target) in (-π, π].
+     * @param {number} angle
+     * @param {number} target
+     * @returns {number}
+     */
+    function getSignedAngularDifference(angle, target) {
+        if (
+            typeof angle !== 'number' ||
+            !Number.isFinite(angle) ||
+            typeof target !== 'number' ||
+            !Number.isFinite(target)
+        ) {
+            return 0;
+        }
+
+        let diff = normalizeAngle(angle) - normalizeAngle(target);
+        if (diff > Math.PI) {
+            diff -= TWO_PI;
+        } else if (diff <= -Math.PI) {
+            diff += TWO_PI;
+        }
+
+        return diff;
+    }
+
+    /**
      * Formats seconds into MM:SS for HUD and Canvas telemetry.
      * @param {number} totalSeconds
      * @returns {string}
@@ -349,10 +429,42 @@
         for (const ring of astrolabeModel.rings) {
             ring.radius = Math.round(outerRadius * ring.radiusRatio);
         }
+
+        syncTriangulationGeometry(width, height);
     }
 
     /**
-     * Applies configurable target angles and tolerance for the specified level.
+     * Computes proportional positions for fixed star references and designated target point.
+     * @param {number} width
+     * @param {number} height
+     */
+    function syncTriangulationGeometry(width, height) {
+        if (typeof width !== 'number' || typeof height !== 'number' || width <= 0 || height <= 0) {
+            return;
+        }
+
+        const metrics = getEnvironmentMetrics(width, height);
+        const { centerX, centerY, chamberRadius } = metrics;
+
+        for (let i = 0; i < triangulationState.stars.length; i += 1) {
+            const star = triangulationState.stars[i];
+            star.x = Math.round(centerX + chamberRadius * star.offsetXRatio);
+            star.y = Math.round(centerY + chamberRadius * star.offsetYRatio);
+        }
+
+        triangulationState.targetPoint.x = Math.round(
+            centerX + chamberRadius * triangulationState.targetPoint.dxRatio
+        );
+        triangulationState.targetPoint.y = Math.round(
+            centerY + chamberRadius * triangulationState.targetPoint.dyRatio
+        );
+
+        triangulationState.cachedWidth = width;
+        triangulationState.cachedHeight = height;
+    }
+
+    /**
+     * Applies configurable target angles, tolerance, and target point for the specified level.
      * @param {number} level
      */
     function applyLevelPuzzleConfig(level) {
@@ -367,6 +479,29 @@
             rings[i].tolerance = typeof puzzle.toleranceRad === 'number' && puzzle.toleranceRad > 0
                 ? puzzle.toleranceRad
                 : GAME_CONFIG.alignmentToleranceRad;
+        }
+
+        if (puzzle.targetOffset) {
+            triangulationState.targetPoint.dxRatio = puzzle.targetOffset.dxRatio;
+            triangulationState.targetPoint.dyRatio = puzzle.targetOffset.dyRatio;
+        }
+        syncTriangulationGeometry(GAME_CONFIG.logicalWidth, GAME_CONFIG.logicalHeight);
+    }
+
+    /**
+     * Resets star-bearing triangulation tracking state to baseline.
+     */
+    function resetTriangulationState() {
+        triangulationState.intersections = [];
+        triangulationState.convergenceCentroid = null;
+        triangulationState.establishedCount = 0;
+        triangulationState.isConverging = false;
+        triangulationState.isIncorrectConvergence = false;
+        triangulationState.isTriangulated = false;
+
+        for (let i = 0; i < triangulationState.rays.length; i += 1) {
+            triangulationState.rays[i].isEstablished = false;
+            triangulationState.rays[i].distanceToTarget = Infinity;
         }
     }
 
@@ -390,7 +525,9 @@
             ring.isLocked = false;
         }
 
+        resetTriangulationState();
         applyLevelPuzzleConfig(gameState.currentLevel);
+        checkTriangulation();
     }
 
     /**
@@ -727,7 +864,8 @@
     }
 
     /**
-     * Handles one-time puzzle completion when all altitude rings are aligned simultaneously.
+     * Handles one-time ring alignment completion without prematurely completing the full level,
+     * preserving the architecture for triangulation and later objectives.
      */
     function handleAstrolabeAligned() {
         if (astrolabeModel.isPuzzleCompleted) {
@@ -739,11 +877,6 @@
 
         for (let i = 0; i < astrolabeModel.rings.length; i += 1) {
             astrolabeModel.rings[i].isLocked = true;
-        }
-
-        if (!gameState.isGameOver && !gameState.isVictory) {
-            gameState.gameStatus = GAME_STATUS.LEVEL_COMPLETED;
-            gameState.isPaused = false;
         }
 
         syncHud();
@@ -791,6 +924,224 @@
         }
 
         return false;
+    }
+
+    /* ======================================================================
+       STAR-BEARING TRIANGULATION SYSTEM
+       ====================================================================== */
+
+    /**
+     * Clips a forward ray from (ox, oy) along (dx, dy) cleanly to the laboratory frame bounds.
+     * @param {number} ox
+     * @param {number} oy
+     * @param {number} dx
+     * @param {number} dy
+     * @param {number} width
+     * @param {number} height
+     * @param {number} margin
+     * @returns {{x: number, y: number}}
+     */
+    function clipRayToLabBounds(ox, oy, dx, dy, width, height, margin) {
+        const minX = margin;
+        const maxX = width - margin;
+        const minY = margin;
+        const maxY = height - margin;
+        let tMax = Infinity;
+
+        if (Math.abs(dx) > 1e-6) {
+            const tx = dx > 0 ? (maxX - ox) / dx : (minX - ox) / dx;
+            if (tx > 0) {
+                tMax = Math.min(tMax, tx);
+            }
+        }
+
+        if (Math.abs(dy) > 1e-6) {
+            const ty = dy > 0 ? (maxY - oy) / dy : (minY - oy) / dy;
+            if (ty > 0) {
+                tMax = Math.min(tMax, ty);
+            }
+        }
+
+        if (!Number.isFinite(tMax) || tMax < 0) {
+            return { x: ox, y: oy };
+        }
+
+        return {
+            x: ox + dx * tMax,
+            y: oy + dy * tMax
+        };
+    }
+
+    /**
+     * Updates each star reference's bearing ray from its paired altitude ring angle.
+     */
+    function updateStarBearings() {
+        const width = GAME_CONFIG.logicalWidth;
+        const height = GAME_CONFIG.logicalHeight;
+        const metrics = getEnvironmentMetrics(width, height);
+        const target = triangulationState.targetPoint;
+        const stars = triangulationState.stars;
+        const rays = triangulationState.rays;
+        const rings = astrolabeModel.rings;
+
+        let establishedCount = 0;
+
+        for (let i = 0; i < stars.length; i += 1) {
+            const star = stars[i];
+            const ray = rays[i];
+            const ring = rings[star.ringIndex];
+            if (!star || !ray || !ring) {
+                continue;
+            }
+
+            const idealAngle = Math.atan2(target.y - star.y, target.x - star.x);
+            const angularOffset = getSignedAngularDifference(ring.angle, ring.targetAngle);
+            const bearingAngle = idealAngle + angularOffset;
+            const dx = Math.cos(bearingAngle);
+            const dy = Math.sin(bearingAngle);
+            const endPt = clipRayToLabBounds(star.x, star.y, dx, dy, width, height, metrics.margin + 8);
+
+            const toTargetX = target.x - star.x;
+            const toTargetY = target.y - star.y;
+            const forwardDot = toTargetX * dx + toTargetY * dy;
+            const perpDistance = forwardDot > 0
+                ? Math.abs(toTargetX * dy - toTargetY * dx)
+                : Infinity;
+
+            ray.ox = star.x;
+            ray.oy = star.y;
+            ray.dx = dx;
+            ray.dy = dy;
+            ray.angle = bearingAngle;
+            ray.endX = endPt.x;
+            ray.endY = endPt.y;
+            ray.distanceToTarget = perpDistance;
+            ray.isEstablished =
+                Boolean(ring.isAligned) &&
+                Number.isFinite(perpDistance) &&
+                perpDistance <= GAME_CONFIG.triangulationTolerancePx;
+
+            if (ray.isEstablished) {
+                establishedCount += 1;
+            }
+        }
+
+        triangulationState.establishedCount = establishedCount;
+    }
+
+    /**
+     * Calculates the forward intersection point of two bearing rays.
+     * Safely returns null for parallel, nearly parallel, or backward-diverging rays.
+     * @param {Object} rayA
+     * @param {Object} rayB
+     * @returns {{x: number, y: number}|null}
+     */
+    function calculateLineIntersection(rayA, rayB) {
+        if (
+            !rayA ||
+            !rayB ||
+            !Number.isFinite(rayA.ox) ||
+            !Number.isFinite(rayA.oy) ||
+            !Number.isFinite(rayA.dx) ||
+            !Number.isFinite(rayA.dy) ||
+            !Number.isFinite(rayB.ox) ||
+            !Number.isFinite(rayB.oy) ||
+            !Number.isFinite(rayB.dx) ||
+            !Number.isFinite(rayB.dy)
+        ) {
+            return null;
+        }
+
+        const determinant = rayA.dx * rayB.dy - rayA.dy * rayB.dx;
+        if (Math.abs(determinant) < 1e-5) {
+            return null;
+        }
+
+        const diffX = rayB.ox - rayA.ox;
+        const diffY = rayB.oy - rayA.oy;
+
+        const tA = (diffX * rayB.dy - diffY * rayB.dx) / determinant;
+        const tB = (diffX * rayA.dy - diffY * rayA.dx) / determinant;
+
+        if (!Number.isFinite(tA) || !Number.isFinite(tB) || tA <= 0 || tB <= 0) {
+            return null;
+        }
+
+        const ix = rayA.ox + tA * rayA.dx;
+        const iy = rayA.oy + tA * rayA.dy;
+
+        if (!Number.isFinite(ix) || !Number.isFinite(iy)) {
+            return null;
+        }
+
+        return { x: ix, y: iy };
+    }
+
+    /**
+     * Evaluates bearing convergence and determines whether triangulation identifies the target.
+     * @returns {boolean} True when triangulation successfully locks onto the target.
+     */
+    function checkTriangulation() {
+        updateStarBearings();
+
+        const rays = triangulationState.rays;
+        const target = triangulationState.targetPoint;
+        const intersections = [];
+
+        for (let i = 0; i < rays.length; i += 1) {
+            for (let j = i + 1; j < rays.length; j += 1) {
+                const pt = calculateLineIntersection(rays[i], rays[j]);
+                if (
+                    pt &&
+                    pt.x >= 0 &&
+                    pt.x <= GAME_CONFIG.logicalWidth &&
+                    pt.y >= 0 &&
+                    pt.y <= GAME_CONFIG.logicalHeight
+                ) {
+                    intersections.push(pt);
+                }
+            }
+        }
+
+        triangulationState.intersections = intersections;
+
+        if (intersections.length >= 2) {
+            let sumX = 0;
+            let sumY = 0;
+            for (let i = 0; i < intersections.length; i += 1) {
+                sumX += intersections[i].x;
+                sumY += intersections[i].y;
+            }
+            const cx = sumX / intersections.length;
+            const cy = sumY / intersections.length;
+            const distToTarget = Math.hypot(cx - target.x, cy - target.y);
+
+            triangulationState.convergenceCentroid = { x: cx, y: cy };
+
+            const wasTriangulated = triangulationState.isTriangulated;
+            const isSuccess =
+                triangulationState.establishedCount === rays.length &&
+                distToTarget <= GAME_CONFIG.triangulationTolerancePx;
+
+            triangulationState.isTriangulated = isSuccess;
+            triangulationState.isConverging =
+                !isSuccess && distToTarget <= GAME_CONFIG.triangulationWarnPx;
+            triangulationState.isIncorrectConvergence =
+                !isSuccess && distToTarget > GAME_CONFIG.triangulationWarnPx;
+
+            if (isSuccess && !wasTriangulated) {
+                setStatusMessage(
+                    `ASTROLABE ALIGNED — ${triangulationState.establishedCount}/${rays.length} star bearings triangulated! Target coordinates identified.`
+                );
+            }
+        } else {
+            triangulationState.convergenceCentroid = null;
+            triangulationState.isConverging = false;
+            triangulationState.isIncorrectConvergence = false;
+            triangulationState.isTriangulated = false;
+        }
+
+        return triangulationState.isTriangulated;
     }
 
     /* ======================================================================
@@ -851,6 +1202,7 @@
         ring.manualControl = true;
         ring.angle = normalizeAngle(ring.angle + deltaAngle);
         checkAllRingsAligned();
+        checkTriangulation();
         return true;
     }
 
@@ -1422,8 +1774,8 @@
         ctx.strokeStyle = 'rgba(56, 232, 255, 0.14)';
         ctx.strokeRect(m.margin + 8, m.margin + 8, 224, 122);
 
-        ctx.fillRect(width - m.margin - 208, m.margin + 8, 200, 56);
-        ctx.strokeRect(width - m.margin - 208, m.margin + 8, 200, 56);
+        ctx.fillRect(width - m.margin - 216, m.margin + 8, 208, 78);
+        ctx.strokeRect(width - m.margin - 216, m.margin + 8, 208, 78);
 
         ctx.restore();
     }
@@ -2365,6 +2717,257 @@
     }
 
     /**
+     * Draws fixed star reference points around the astrolabe and the designated target locus.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {Array<Object>} stars
+     * @param {{x: number, y: number}} targetPoint
+     * @param {boolean} isTriangulated
+     * @param {number} glowIntensity
+     */
+    function drawStarReferences(ctx, stars, targetPoint, isTriangulated, glowIntensity) {
+        if (!ctx || !Array.isArray(stars)) {
+            return;
+        }
+
+        ctx.save();
+
+        // Designated hidden/marked astronomical target point inside the focal chamber
+        if (targetPoint && Number.isFinite(targetPoint.x) && Number.isFinite(targetPoint.y)) {
+            ctx.save();
+            ctx.translate(targetPoint.x, targetPoint.y);
+
+            if (isTriangulated) {
+                const lockColor = GAME_CONFIG.colors.alignedGreen;
+                ctx.strokeStyle = lockColor;
+                ctx.lineWidth = 2;
+                ctx.shadowColor = lockColor;
+                ctx.shadowBlur = 12 + glowIntensity * 6;
+                ctx.beginPath();
+                ctx.arc(0, 0, 14, 0, TWO_PI);
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.moveTo(-20, 0);
+                ctx.lineTo(-7, 0);
+                ctx.moveTo(7, 0);
+                ctx.lineTo(20, 0);
+                ctx.moveTo(0, -20);
+                ctx.lineTo(0, -7);
+                ctx.moveTo(0, 7);
+                ctx.lineTo(0, 20);
+                ctx.stroke();
+
+                ctx.fillStyle = GAME_CONFIG.colors.tungstenCore;
+                ctx.beginPath();
+                ctx.arc(0, 0, 4, 0, TWO_PI);
+                ctx.fill();
+            } else {
+                // Subtle discoverable locus marker before full triangulation
+                ctx.strokeStyle = `rgba(56, 232, 255, ${0.28 + glowIntensity * 0.14})`;
+                ctx.lineWidth = 1.2;
+                ctx.setLineDash([3, 4]);
+                ctx.beginPath();
+                ctx.arc(0, 0, 11, 0, TWO_PI);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                ctx.fillStyle = 'rgba(255, 190, 77, 0.55)';
+                ctx.beginPath();
+                ctx.arc(0, 0, 2.2, 0, TWO_PI);
+                ctx.fill();
+            }
+
+            ctx.restore();
+        }
+
+        // Fixed star reference beacons around the outer perimeter
+        for (let i = 0; i < stars.length; i += 1) {
+            const star = stars[i];
+            const ray = triangulationState.rays[i];
+            const isEstablished = Boolean(ray && ray.isEstablished);
+            const starColor = isTriangulated
+                ? GAME_CONFIG.colors.alignedGreen
+                : isEstablished
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : GAME_CONFIG.colors.cyan;
+
+            ctx.save();
+            ctx.translate(star.x, star.y);
+
+            // Ambient star halo
+            const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 22);
+            halo.addColorStop(
+                0,
+                isEstablished
+                    ? `rgba(255, 220, 140, ${0.42 + glowIntensity * 0.18})`
+                    : `rgba(56, 232, 255, ${0.28 + glowIntensity * 0.12})`
+            );
+            halo.addColorStop(1, 'rgba(2, 5, 11, 0)');
+            ctx.fillStyle = halo;
+            ctx.beginPath();
+            ctx.arc(0, 0, 22, 0, TWO_PI);
+            ctx.fill();
+
+            // Outer circular star reticle
+            ctx.strokeStyle = starColor;
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(0, 0, 12, 0, TWO_PI);
+            ctx.stroke();
+
+            // 4-point reference star glyph
+            ctx.fillStyle = isEstablished ? GAME_CONFIG.colors.tungstenCore : starColor;
+            ctx.shadowColor = starColor;
+            ctx.shadowBlur = 8 + glowIntensity * 4;
+            ctx.beginPath();
+            for (let p = 0; p < 8; p += 1) {
+                const a = (p * Math.PI) / 4;
+                const r = p % 2 === 0 ? 8.5 : 3;
+                const px = Math.cos(a) * r;
+                const py = Math.sin(a) * r;
+                if (p === 0) {
+                    ctx.moveTo(px, py);
+                } else {
+                    ctx.lineTo(px, py);
+                }
+            }
+            ctx.closePath();
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
+            // Star designation label positioned clear of the chamber
+            ctx.font = '600 10px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = starColor;
+            ctx.fillText(`${star.id} // ${star.name}`, 0, -18);
+
+            ctx.restore();
+        }
+
+        ctx.restore();
+    }
+
+    /**
+     * Draws optical bearing lines projected from each star reference across the astrolabe.
+     * Visually distinguishes inactive dashed bearings from active/locked glowing beams.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {Array<Object>} rays
+     * @param {boolean} isTriangulated
+     * @param {number} glowIntensity
+     */
+    function drawBearingLines(ctx, rays, isTriangulated, glowIntensity) {
+        if (!ctx || !Array.isArray(rays)) {
+            return;
+        }
+
+        ctx.save();
+
+        for (let i = 0; i < rays.length; i += 1) {
+            const ray = rays[i];
+            if (
+                !ray ||
+                !Number.isFinite(ray.ox) ||
+                !Number.isFinite(ray.oy) ||
+                !Number.isFinite(ray.endX) ||
+                !Number.isFinite(ray.endY)
+            ) {
+                continue;
+            }
+
+            ctx.save();
+
+            if (isTriangulated) {
+                ctx.strokeStyle = GAME_CONFIG.colors.alignedGreen;
+                ctx.lineWidth = 2;
+                ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+                ctx.shadowBlur = 10 + glowIntensity * 4;
+                ctx.globalAlpha = 0.85;
+            } else if (ray.isEstablished) {
+                ctx.strokeStyle = GAME_CONFIG.colors.tungstenGold;
+                ctx.lineWidth = 1.8;
+                ctx.shadowColor = GAME_CONFIG.colors.tungstenGold;
+                ctx.shadowBlur = 8 + glowIntensity * 4;
+                ctx.globalAlpha = 0.78;
+            } else {
+                ctx.strokeStyle = GAME_CONFIG.colors.cyan;
+                ctx.lineWidth = 1.25;
+                ctx.setLineDash([7, 7]);
+                ctx.globalAlpha = 0.34;
+            }
+
+            ctx.beginPath();
+            ctx.moveTo(ray.ox, ray.oy);
+            ctx.lineTo(ray.endX, ray.endY);
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        ctx.restore();
+    }
+
+    /**
+     * Renders convergence, off-target warning, or triangulation success indicators.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} glowIntensity
+     */
+    function drawTriangulationFeedback(ctx, glowIntensity) {
+        if (!ctx) {
+            return;
+        }
+
+        const centroid = triangulationState.convergenceCentroid;
+        const intersections = triangulationState.intersections;
+
+        ctx.save();
+
+        // Draw pairwise ray intersection pips
+        for (let i = 0; i < intersections.length; i += 1) {
+            const pt = intersections[i];
+            ctx.fillStyle = triangulationState.isTriangulated
+                ? GAME_CONFIG.colors.alignedGreen
+                : triangulationState.isConverging
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : GAME_CONFIG.colors.warnRed;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 2.5, 0, TWO_PI);
+            ctx.fill();
+        }
+
+        if (centroid) {
+            if (triangulationState.isTriangulated) {
+                ctx.strokeStyle = GAME_CONFIG.colors.alignedGreen;
+                ctx.lineWidth = 1.8;
+                ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+                ctx.shadowBlur = 10 + glowIntensity * 5;
+                ctx.beginPath();
+                ctx.arc(centroid.x, centroid.y, 22, 0, TWO_PI);
+                ctx.stroke();
+            } else if (triangulationState.isConverging) {
+                ctx.strokeStyle = GAME_CONFIG.colors.tungstenGold;
+                ctx.lineWidth = 1.6;
+                ctx.setLineDash([4, 4]);
+                ctx.shadowColor = GAME_CONFIG.colors.tungstenGold;
+                ctx.shadowBlur = 8;
+                ctx.beginPath();
+                ctx.arc(centroid.x, centroid.y, 16 + glowIntensity * 3, 0, TWO_PI);
+                ctx.stroke();
+            } else if (triangulationState.isIncorrectConvergence) {
+                ctx.strokeStyle = GAME_CONFIG.colors.warnRed;
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(centroid.x - 7, centroid.y - 7);
+                ctx.lineTo(centroid.x + 7, centroid.y + 7);
+                ctx.moveTo(centroid.x + 7, centroid.y - 7);
+                ctx.lineTo(centroid.x - 7, centroid.y + 7);
+                ctx.stroke();
+            }
+        }
+
+        ctx.restore();
+    }
+
+    /**
      * Master astrolabe drawing function composing outer frame, rings, markers, and central star.
      * @param {CanvasRenderingContext2D} ctx
      * @param {number} width
@@ -2386,7 +2989,31 @@
         drawRadialMarkers(ctx, centerX, centerY, rings, outerRadius, glowIntensity);
         drawCentralStar(ctx, centerX, centerY, starRadius, glowIntensity);
 
-        if (astrolabeModel.isPuzzleCompleted) {
+        drawBearingLines(
+            ctx,
+            triangulationState.rays,
+            triangulationState.isTriangulated,
+            glowIntensity
+        );
+        drawStarReferences(
+            ctx,
+            triangulationState.stars,
+            triangulationState.targetPoint,
+            triangulationState.isTriangulated,
+            glowIntensity
+        );
+        drawTriangulationFeedback(ctx, glowIntensity);
+
+        if (triangulationState.isTriangulated) {
+            ctx.save();
+            ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowBlur = 12;
+            ctx.fillText('ASTROLABE ALIGNED // TARGET TRIANGULATED', centerX, centerY - outerRadius - 22);
+            ctx.restore();
+        } else if (astrolabeModel.isPuzzleCompleted) {
             ctx.save();
             ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
             ctx.textAlign = 'center';
@@ -2445,6 +3072,18 @@
         ctx.fillText(`STATUS: ${gameState.gameStatus}`, width - 42, 48);
         ctx.fillStyle = GAME_CONFIG.colors.cyan;
         ctx.fillText(`TIMER: ${formatTime(gameState.remainingTime)}`, width - 42, 70);
+
+        const totalStars = triangulationState.rays.length;
+        ctx.fillStyle = triangulationState.isTriangulated
+            ? GAME_CONFIG.colors.alignedGreen
+            : triangulationState.establishedCount > 0
+                ? GAME_CONFIG.colors.tungstenGold
+                : GAME_CONFIG.colors.textMuted;
+        ctx.fillText(
+            `BEARINGS: ${triangulationState.establishedCount}/${totalStars}`,
+            width - 42,
+            92
+        );
 
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(
@@ -2540,13 +3179,23 @@
     }
 
     /**
-     * Advances active session timer, glow phase, and independent ring rotations.
+     * Advances active session timer, glow phase, independent ring rotations, and triangulation.
+     * Pauses ring/triangulation calculations when paused or concluded.
      * @param {number} deltaSeconds
      */
     function updateFrameState(deltaSeconds) {
         renderState.glowPhase += deltaSeconds * 2;
-        updateRingRotation(deltaSeconds);
-        checkAllRingsAligned();
+
+        if (
+            !gameState.isPaused &&
+            gameState.gameStatus !== GAME_STATUS.PAUSED &&
+            gameState.gameStatus !== GAME_STATUS.GAME_OVER &&
+            gameState.gameStatus !== GAME_STATUS.VICTORY
+        ) {
+            updateRingRotation(deltaSeconds);
+            checkAllRingsAligned();
+            checkTriangulation();
+        }
 
         if (gameState.gameStatus === GAME_STATUS.PLAYING && !gameState.isPaused) {
             const previousDisplay = formatTime(gameState.remainingTime);
