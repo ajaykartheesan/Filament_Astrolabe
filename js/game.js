@@ -71,18 +71,23 @@
         totalTargets: GAME_CONFIG.initialTargets
     };
 
+    const TWO_PI = Math.PI * 2;
+
     /**
      * Static ring blueprints for the concentric astrolabe altitude rings.
-     * Kept separate from mutable ring angles/states for future rotation phases.
+     * Kept separate from mutable ring angles/states and rendering logic.
      */
     const ASTROLABE_RING_BLUEPRINTS = Object.freeze([
         Object.freeze({
             id: 'outer',
             label: 'ALT-I',
             radiusRatio: 0.77,
-            thickness: 12,
+            thickness: 13,
             tickStepDeg: 10,
             pointerOffset: -Math.PI / 2,
+            initialAngle: 0,
+            rotationSpeed: 0.24,
+            direction: 1,
             accentColor: '#38e8ff'
         }),
         Object.freeze({
@@ -92,6 +97,9 @@
             thickness: 10,
             tickStepDeg: 15,
             pointerOffset: Math.PI / 6,
+            initialAngle: 0,
+            rotationSpeed: 0.42,
+            direction: -1,
             accentColor: '#ffbe4d'
         }),
         Object.freeze({
@@ -101,12 +109,38 @@
             thickness: 8,
             tickStepDeg: 30,
             pointerOffset: (5 * Math.PI) / 6,
+            initialAngle: 0,
+            rotationSpeed: 0.65,
+            direction: 1,
             accentColor: '#38e8ff'
         })
     ]);
 
     /**
-     * Structured astrolabe instrument model (decoupled from gameState).
+     * Precomputes unit-circle tick vectors for a ring so per-frame drawing avoids trig loops.
+     * @param {number} tickStepDeg
+     * @returns {Array<{cos: number, sin: number, isQuad: boolean}>}
+     */
+    function createRingTickVectors(tickStepDeg) {
+        const stepRad = (tickStepDeg * Math.PI) / 180;
+        const steps = Math.round(TWO_PI / stepRad);
+        const quadEvery = Math.max(1, Math.round(steps / 4));
+        const vectors = [];
+
+        for (let i = 0; i < steps; i += 1) {
+            const angle = i * stepRad;
+            vectors.push({
+                cos: Math.cos(angle),
+                sin: Math.sin(angle),
+                isQuad: i % quadEvery === 0
+            });
+        }
+
+        return vectors;
+    }
+
+    /**
+     * Structured astrolabe instrument model (decoupled from gameState and rendering).
      * Ready for independent ring rotation, interaction, alignment, and triangulation.
      */
     const astrolabeModel = {
@@ -123,13 +157,17 @@
             radius: 0,
             thickness: spec.thickness,
             tickStepDeg: spec.tickStepDeg,
+            tickVectors: createRingTickVectors(spec.tickStepDeg),
             pointerOffset: spec.pointerOffset,
             accentColor: spec.accentColor,
-            angle: 0,
+            angle: spec.initialAngle,
+            rotationSpeed: spec.rotationSpeed,
+            direction: spec.direction,
             targetAngle: 0,
             tolerance: 0.08,
             isSelected: false,
-            isAligned: false
+            isAligned: false,
+            isLocked: false
         }))
     };
 
@@ -167,6 +205,20 @@
     /* ======================================================================
        UTILITY & VALIDATION HELPERS
        ====================================================================== */
+
+    /**
+     * Normalizes an angle in radians into the canonical [0, 2π) range.
+     * @param {number} angle
+     * @returns {number}
+     */
+    function normalizeAngle(angle) {
+        if (typeof angle !== 'number' || !Number.isFinite(angle)) {
+            return 0;
+        }
+
+        const wrapped = angle % TWO_PI;
+        return wrapped < 0 ? wrapped + TWO_PI : wrapped;
+    }
 
     /**
      * Formats seconds into MM:SS for HUD and Canvas telemetry.
@@ -235,14 +287,19 @@
     }
 
     /**
-     * Resets astrolabe ring rotation and alignment flags to baseline standby.
+     * Resets astrolabe ring rotation and alignment flags to configured baseline values.
      */
     function resetAstrolabeModel() {
-        for (const ring of astrolabeModel.rings) {
-            ring.angle = 0;
+        for (let i = 0; i < astrolabeModel.rings.length; i += 1) {
+            const ring = astrolabeModel.rings[i];
+            const spec = ASTROLABE_RING_BLUEPRINTS[i];
+            ring.angle = spec.initialAngle;
+            ring.rotationSpeed = spec.rotationSpeed;
+            ring.direction = spec.direction;
             ring.targetAngle = 0;
             ring.isSelected = false;
             ring.isAligned = false;
+            ring.isLocked = false;
         }
     }
 
@@ -1341,19 +1398,20 @@
     }
 
     /**
-     * Draws concentric metallic altitude rings structured for independent rotation and alignment.
+     * Draws all independently rotating concentric altitude rings with graduation ticks and bearing notches.
      * @param {CanvasRenderingContext2D} ctx
      * @param {number} centerX
      * @param {number} centerY
      * @param {Array<Object>} rings
      * @param {number} glowIntensity Normalized pulse factor in [0, 1].
      */
-    function drawAltitudeRings(ctx, centerX, centerY, rings, glowIntensity) {
-        if (!Array.isArray(rings)) {
+    function drawRotatingRings(ctx, centerX, centerY, rings, glowIntensity) {
+        if (!ctx || !Array.isArray(rings)) {
             return;
         }
 
-        for (const ring of rings) {
+        for (let r = 0; r < rings.length; r += 1) {
+            const ring = rings[r];
             const halfBand = ring.thickness * 0.5;
             const outerEdge = ring.radius + halfBand;
             const innerEdge = ring.radius - halfBand;
@@ -1372,10 +1430,10 @@
 
             ctx.strokeStyle = ringGradient;
             ctx.lineWidth = ring.thickness;
-            ctx.shadowColor = 'rgba(255, 190, 77, 0.28)';
-            ctx.shadowBlur = 8 + glowIntensity * 4;
+            ctx.shadowColor = 'rgba(255, 190, 77, 0.22)';
+            ctx.shadowBlur = 6 + glowIntensity * 3;
             ctx.beginPath();
-            ctx.arc(0, 0, ring.radius, 0, Math.PI * 2);
+            ctx.arc(0, 0, ring.radius, 0, TWO_PI);
             ctx.stroke();
             ctx.shadowBlur = 0;
 
@@ -1383,38 +1441,43 @@
             ctx.strokeStyle = 'rgba(7, 17, 34, 0.72)';
             ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.arc(0, 0, ring.radius, 0, Math.PI * 2);
+            ctx.arc(0, 0, ring.radius, 0, TWO_PI);
             ctx.stroke();
 
             // Outer & inner luminous edge highlights
             ctx.strokeStyle = 'rgba(255, 230, 168, 0.65)';
             ctx.lineWidth = 1;
             ctx.beginPath();
-            ctx.arc(0, 0, outerEdge, 0, Math.PI * 2);
+            ctx.arc(0, 0, outerEdge, 0, TWO_PI);
             ctx.stroke();
 
             ctx.strokeStyle = 'rgba(56, 232, 255, 0.38)';
             ctx.beginPath();
-            ctx.arc(0, 0, innerEdge, 0, Math.PI * 2);
+            ctx.arc(0, 0, innerEdge, 0, TWO_PI);
             ctx.stroke();
 
-            // Circular measurement ticks along this ring's local coordinate system
-            const stepRad = (ring.tickStepDeg * Math.PI) / 180;
-            const steps = Math.round((Math.PI * 2) / stepRad);
-            for (let i = 0; i < steps; i += 1) {
-                const tickAngle = i * stepRad;
-                const isQuad = i % Math.max(1, Math.round(steps / 4)) === 0;
-                const tStart = innerEdge + 1;
-                const tEnd = outerEdge - 1;
+            // Subtle secondary cyan calibration arc opposite the primary bearing notch
+            const counterArcCenter = ring.pointerOffset + Math.PI;
+            ctx.strokeStyle = ring.accentColor;
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(0, 0, ring.radius, counterArcCenter - 0.16, counterArcCenter + 0.16);
+            ctx.stroke();
 
-                ctx.strokeStyle = isQuad
+            // Precomputed circular measurement ticks along this ring's local coordinate system
+            const tStart = innerEdge + 1;
+            const tEnd = outerEdge - 1;
+            const tickVectors = ring.tickVectors;
+            for (let i = 0; i < tickVectors.length; i += 1) {
+                const tick = tickVectors[i];
+                ctx.strokeStyle = tick.isQuad
                     ? GAME_CONFIG.colors.cyan
                     : 'rgba(11, 24, 46, 0.78)';
-                ctx.lineWidth = isQuad ? 1.6 : 1;
+                ctx.lineWidth = tick.isQuad ? 1.6 : 1;
 
                 ctx.beginPath();
-                ctx.moveTo(Math.cos(tickAngle) * tStart, Math.sin(tickAngle) * tStart);
-                ctx.lineTo(Math.cos(tickAngle) * tEnd, Math.sin(tickAngle) * tEnd);
+                ctx.moveTo(tick.cos * tStart, tick.sin * tStart);
+                ctx.lineTo(tick.cos * tEnd, tick.sin * tEnd);
                 ctx.stroke();
             }
 
@@ -1435,14 +1498,26 @@
 
             ctx.fillStyle = ring.accentColor;
             ctx.shadowColor = ring.accentColor;
-            ctx.shadowBlur = 7 + glowIntensity * 4;
+            ctx.shadowBlur = 5 + glowIntensity * 3;
             ctx.beginPath();
-            ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+            ctx.arc(0, 0, 2.2, 0, TWO_PI);
             ctx.fill();
             ctx.restore();
 
             ctx.restore();
         }
+    }
+
+    /**
+     * Preserved wrapper for drawing concentric altitude rings.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} centerX
+     * @param {number} centerY
+     * @param {Array<Object>} rings
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawAltitudeRings(ctx, centerX, centerY, rings, glowIntensity) {
+        drawRotatingRings(ctx, centerX, centerY, rings, glowIntensity);
     }
 
     /**
@@ -1702,11 +1777,43 @@
        ====================================================================== */
 
     /**
-     * Advances active session timer when PLAYING and updates ambient glow phase.
+     * Updates each altitude ring's independent rotation angle using frame-rate-independent deltaTime.
+     * Pauses ring motion when the game is paused or concluded.
+     * @param {number} deltaTime Elapsed frame time in seconds.
+     */
+    function updateRingRotation(deltaTime) {
+        if (typeof deltaTime !== 'number' || !Number.isFinite(deltaTime) || deltaTime <= 0) {
+            return;
+        }
+
+        if (
+            gameState.isPaused ||
+            gameState.gameStatus === GAME_STATUS.PAUSED ||
+            gameState.gameStatus === GAME_STATUS.GAME_OVER ||
+            gameState.gameStatus === GAME_STATUS.VICTORY
+        ) {
+            return;
+        }
+
+        const rings = astrolabeModel.rings;
+        for (let i = 0; i < rings.length; i += 1) {
+            const ring = rings[i];
+            if (ring.isLocked) {
+                continue;
+            }
+            ring.angle = normalizeAngle(
+                ring.angle + ring.rotationSpeed * ring.direction * deltaTime
+            );
+        }
+    }
+
+    /**
+     * Advances active session timer, glow phase, and independent ring rotations.
      * @param {number} deltaSeconds
      */
     function updateFrameState(deltaSeconds) {
         renderState.glowPhase += deltaSeconds * 2;
+        updateRingRotation(deltaSeconds);
 
         if (gameState.gameStatus === GAME_STATUS.PLAYING && !gameState.isPaused) {
             const previousDisplay = formatTime(gameState.remainingTime);
