@@ -24,6 +24,16 @@
     });
 
     /**
+     * Supported EMP hazard lifecycle states.
+     */
+    const EMP_STATUS = Object.freeze({
+        INACTIVE: 'INACTIVE',
+        WARNING: 'WARNING',
+        ACTIVE: 'ACTIVE',
+        RECOVERY: 'RECOVERY'
+    });
+
+    /**
      * Centralized immutable game configuration (Game ID: G1351).
      * Kept strictly separate from mutable runtime gameState.
      */
@@ -46,6 +56,13 @@
         triangulationWarnPx: 75,
         targetDetectionTolerancePx: 38,
         targetDetectionBonus: 250,
+        emp: Object.freeze({
+            initialDelaySeconds: 18,
+            cooldownSeconds: 24,
+            warningDuration: 4,
+            activeDuration: 5,
+            recoveryDuration: 2.5
+        }),
         logicalWidth: 1200,
         logicalHeight: 700,
         minorGridStep: 40,
@@ -209,6 +226,19 @@
         targetDetected: false,
         detectedPosition: null,
         scanPhase: 0
+    };
+
+    /**
+     * EMP pulse hazard and switch-locking runtime state (decoupled from rendering).
+     */
+    const empState = {
+        status: EMP_STATUS.INACTIVE,
+        stateTimer: 0,
+        stateDuration: 0,
+        elapsedGameplaySeconds: 0,
+        nextTriggerTime: GAME_CONFIG.emp.initialDelaySeconds,
+        pulsePhase: 0,
+        cycleCount: 0
     };
 
     /**
@@ -601,6 +631,7 @@
         gameState.totalTargets = astrolabeModel.rings.length;
         resetAstrolabeModel();
         initializeObjectives(gameState.currentLevel);
+        initializeEmp();
     }
 
     /* ======================================================================
@@ -768,6 +799,7 @@
 
         resetAstrolabeModel();
         initializeObjectives(gameState.currentLevel);
+        initializeEmp();
         resetInputState();
         syncHud();
         setStatusMessage(
@@ -1339,6 +1371,106 @@
     }
 
     /* ======================================================================
+       EMP PULSE HAZARD & SWITCH-LOCKING SYSTEM
+       ====================================================================== */
+
+    /**
+     * Initializes or resets the EMP hazard scheduler and clears any active control lock.
+     */
+    function initializeEmp() {
+        empState.status = EMP_STATUS.INACTIVE;
+        empState.stateTimer = 0;
+        empState.stateDuration = 0;
+        empState.elapsedGameplaySeconds = 0;
+        empState.nextTriggerTime = GAME_CONFIG.emp.initialDelaySeconds;
+        empState.pulsePhase = 0;
+        empState.cycleCount = 0;
+    }
+
+    /**
+     * Returns true when EMP surge is actively locking astrolabe ring switch controls.
+     * @returns {boolean}
+     */
+    function areControlsLocked() {
+        return empState.status === EMP_STATUS.ACTIVE;
+    }
+
+    /**
+     * Advances EMP scheduling and warning/active/recovery transitions using deltaTime.
+     * Never activates while paused, reset, completed, or game over.
+     * @param {number} deltaTime Elapsed frame time in seconds.
+     */
+    function updateEmpState(deltaTime) {
+        if (typeof deltaTime !== 'number' || !Number.isFinite(deltaTime) || deltaTime <= 0) {
+            return;
+        }
+
+        if (
+            gameState.gameStatus !== GAME_STATUS.PLAYING ||
+            gameState.isPaused ||
+            gameState.isGameOver ||
+            gameState.isVictory ||
+            astrolabeModel.isPuzzleCompleted ||
+            missionState.targetDetected
+        ) {
+            return;
+        }
+
+        const cfg = GAME_CONFIG.emp;
+        empState.pulsePhase += deltaTime * 4;
+
+        if (empState.status === EMP_STATUS.INACTIVE) {
+            empState.elapsedGameplaySeconds += deltaTime;
+            if (empState.elapsedGameplaySeconds >= empState.nextTriggerTime) {
+                empState.status = EMP_STATUS.WARNING;
+                empState.stateTimer = cfg.warningDuration;
+                empState.stateDuration = cfg.warningDuration;
+                empState.nextTriggerTime = Infinity;
+                setStatusMessage(
+                    `EMP WARNING — Electromagnetic surge detected (${cfg.warningDuration.toFixed(1)}s)!`
+                );
+            }
+            return;
+        }
+
+        empState.stateTimer = Math.max(0, empState.stateTimer - deltaTime);
+
+        if (empState.status === EMP_STATUS.WARNING) {
+            if (empState.stateTimer === 0) {
+                empState.status = EMP_STATUS.ACTIVE;
+                empState.stateTimer = cfg.activeDuration;
+                empState.stateDuration = cfg.activeDuration;
+                empState.cycleCount += 1;
+                handleMouseUp();
+                setStatusMessage(
+                    `SYSTEM LOCKED — EMP pulse active! Ring controls disabled for ${cfg.activeDuration.toFixed(1)}s.`
+                );
+            }
+            return;
+        }
+
+        if (empState.status === EMP_STATUS.ACTIVE) {
+            if (empState.stateTimer === 0) {
+                empState.status = EMP_STATUS.RECOVERY;
+                empState.stateTimer = cfg.recoveryDuration;
+                empState.stateDuration = cfg.recoveryDuration;
+                setStatusMessage('EMP RECOVERY — Re-stabilizing astrolabe switch circuits...');
+            }
+            return;
+        }
+
+        if (empState.status === EMP_STATUS.RECOVERY) {
+            if (empState.stateTimer === 0) {
+                empState.status = EMP_STATUS.INACTIVE;
+                empState.stateTimer = 0;
+                empState.stateDuration = 0;
+                empState.nextTriggerTime = empState.elapsedGameplaySeconds + cfg.cooldownSeconds;
+                setStatusMessage('CONTROLS RESTORED — Astrolabe ring switches back online.');
+            }
+        }
+    }
+
+    /* ======================================================================
        RING SELECTION & INPUT MANAGEMENT (KEYBOARD & MOUSE)
        ====================================================================== */
 
@@ -1379,6 +1511,7 @@
         }
 
         if (
+            areControlsLocked() ||
             astrolabeModel.isPuzzleCompleted ||
             gameState.isPaused ||
             gameState.gameStatus === GAME_STATUS.PAUSED ||
@@ -1516,7 +1649,7 @@
 
         if (key === 'ArrowUp') {
             event.preventDefault();
-            if (!event.repeat) {
+            if (!event.repeat && !areControlsLocked()) {
                 selectRing(astrolabeModel.selectedRingIndex + 1);
             }
             return;
@@ -1524,7 +1657,7 @@
 
         if (key === 'ArrowDown') {
             event.preventDefault();
-            if (!event.repeat) {
+            if (!event.repeat && !areControlsLocked()) {
                 selectRing(astrolabeModel.selectedRingIndex - 1);
             }
             return;
@@ -1580,6 +1713,11 @@
             return;
         }
 
+        if (areControlsLocked()) {
+            setStatusMessage('SYSTEM LOCKED — EMP active. Ring controls temporarily disabled.');
+            return;
+        }
+
         selectRing(hitRingIndex);
 
         if (
@@ -1626,6 +1764,7 @@
         }
 
         if (
+            areControlsLocked() ||
             gameState.isPaused ||
             gameState.gameStatus === GAME_STATUS.PAUSED ||
             gameState.isGameOver ||
@@ -3461,6 +3600,202 @@
     }
 
     /**
+     * Draws electrical pulse waves, subtle interference, and EMP alert banners.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     * @param {number} glowIntensity
+     */
+    function drawEmpEffects(ctx, width, height, glowIntensity) {
+        if (!ctx || empState.status === EMP_STATUS.INACTIVE) {
+            return;
+        }
+
+        const metrics = getEnvironmentMetrics(width, height);
+        const { centerX, centerY, chamberRadius } = metrics;
+        const outerRadius = astrolabeModel.outerRadius;
+        const pulseNorm = (empState.pulsePhase * 0.35) % 1;
+
+        ctx.save();
+
+        if (empState.status === EMP_STATUS.WARNING) {
+            const flash = 0.5 + 0.5 * Math.sin(empState.pulsePhase * 2.5);
+            ctx.strokeStyle = `rgba(255, 190, 77, ${0.35 + flash * 0.45})`;
+            ctx.lineWidth = 3;
+            ctx.setLineDash([12, 8]);
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, outerRadius + 14, 0, TWO_PI);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.tungstenGold;
+            ctx.shadowColor = GAME_CONFIG.colors.tungstenGold;
+            ctx.shadowBlur = 10;
+            ctx.fillText(
+                `EMP WARNING — SURGE IN ${empState.stateTimer.toFixed(1)}s`,
+                centerX,
+                centerY - outerRadius - 22
+            );
+        } else if (empState.status === EMP_STATUS.ACTIVE) {
+            // Temporary subtle electromagnetic interference glow and scanlines
+            const screenFlash = 0.05 + glowIntensity * 0.04;
+            ctx.fillStyle = `rgba(56, 232, 255, ${screenFlash})`;
+            ctx.fillRect(0, 0, width, height);
+
+            ctx.fillStyle = 'rgba(255, 107, 87, 0.04)';
+            for (let y = 24; y < height - 24; y += 16) {
+                ctx.fillRect(24, y, width - 48, 2);
+            }
+
+            // Expanding electrical energy wave around the astrolabe
+            const waveR = 32 + pulseNorm * (chamberRadius + 26);
+            ctx.strokeStyle = `rgba(56, 232, 255, ${(1 - pulseNorm) * 0.72})`;
+            ctx.lineWidth = 2.6;
+            ctx.shadowColor = GAME_CONFIG.colors.cyan;
+            ctx.shadowBlur = 14;
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, waveR, 0, TWO_PI);
+            ctx.stroke();
+
+            // Secondary coral/cyan crackling electric arc segments around the outer housing
+            for (let i = 0; i < 6; i += 1) {
+                const baseAngle = empState.pulsePhase * 0.8 + (i * TWO_PI) / 6;
+                const arcR = outerRadius + 10 + (i % 2) * 5;
+                ctx.strokeStyle = i % 2 === 0 ? GAME_CONFIG.colors.cyan : GAME_CONFIG.colors.warnRed;
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(centerX, centerY, arcR, baseAngle, baseAngle + 0.34);
+                ctx.stroke();
+            }
+
+            ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.warnRed;
+            ctx.shadowColor = GAME_CONFIG.colors.warnRed;
+            ctx.shadowBlur = 12;
+            ctx.fillText(
+                `SYSTEM LOCKED — CONTROLS DISABLED (${empState.stateTimer.toFixed(1)}s)`,
+                centerX,
+                centerY - outerRadius - 22
+            );
+        } else if (empState.status === EMP_STATUS.RECOVERY) {
+            const fade = empState.stateDuration > 0
+                ? empState.stateTimer / empState.stateDuration
+                : 0;
+            ctx.strokeStyle = `rgba(61, 255, 158, ${0.45 * fade})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, outerRadius + 12, 0, TWO_PI);
+            ctx.stroke();
+
+            ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowBlur = 10;
+            ctx.fillText('EMP RECOVERY — CONTROLS RESTORED', centerX, centerY - outerRadius - 22);
+        }
+
+        ctx.restore();
+    }
+
+    /**
+     * Renders the EMP hazard status panel at bottom-right without overlapping existing HUD.
+     * @param {CanvasRenderingContext2D} ctx
+     */
+    function drawEmpHud(ctx) {
+        if (!ctx) {
+            return;
+        }
+
+        const boxX = 916;
+        const boxY = 556;
+        const boxW = 248;
+        const boxH = 80;
+        const status = empState.status;
+
+        const statusLabel =
+            status === EMP_STATUS.ACTIVE
+                ? 'LOCKED'
+                : status === EMP_STATUS.WARNING
+                    ? 'WARNING'
+                    : status === EMP_STATUS.RECOVERY
+                        ? 'RECOVERY'
+                        : 'STANDBY';
+
+        const statusColor =
+            status === EMP_STATUS.ACTIVE
+                ? GAME_CONFIG.colors.warnRed
+                : status === EMP_STATUS.WARNING
+                    ? GAME_CONFIG.colors.tungstenGold
+                    : status === EMP_STATUS.RECOVERY
+                        ? GAME_CONFIG.colors.alignedGreen
+                        : GAME_CONFIG.colors.textMuted;
+
+        ctx.save();
+
+        ctx.fillStyle = 'rgba(5, 12, 24, 0.78)';
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.strokeStyle =
+            status === EMP_STATUS.ACTIVE
+                ? 'rgba(255, 107, 87, 0.52)'
+                : status === EMP_STATUS.WARNING
+                    ? 'rgba(255, 190, 77, 0.45)'
+                    : 'rgba(56, 232, 255, 0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+        ctx.fillStyle = statusColor;
+        ctx.fillRect(boxX + boxW - 3, boxY, 3, boxH);
+
+        ctx.font = '700 11px "Cascadia Code", "Consolas", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = GAME_CONFIG.colors.cyan;
+        ctx.fillText('EMP MONITOR', boxX + 12, boxY + 20);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = statusColor;
+        ctx.fillText(statusLabel, boxX + boxW - 12, boxY + 20);
+
+        ctx.textAlign = 'left';
+        ctx.font = '500 11px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = status === EMP_STATUS.INACTIVE
+            ? GAME_CONFIG.colors.textMuted
+            : GAME_CONFIG.colors.textPrimary;
+
+        const detailText =
+            status === EMP_STATUS.WARNING
+                ? `EMP WARNING: ${empState.stateTimer.toFixed(1)}s`
+                : status === EMP_STATUS.ACTIVE
+                    ? `SYSTEM LOCKED: ${empState.stateTimer.toFixed(1)}s`
+                    : status === EMP_STATUS.RECOVERY
+                        ? `Controls Restoring: ${empState.stateTimer.toFixed(1)}s`
+                        : 'Grid Nominal // Controls Free';
+        ctx.fillText(detailText, boxX + 12, boxY + 44);
+
+        // Progress bar for active EMP phase
+        const barX = boxX + 12;
+        const barY = boxY + 58;
+        const barW = boxW - 24;
+        const barH = 6;
+        let fillRatio = 0;
+        if (status !== EMP_STATUS.INACTIVE && empState.stateDuration > 0) {
+            fillRatio = Math.max(0, Math.min(1, empState.stateTimer / empState.stateDuration));
+        }
+
+        ctx.fillStyle = 'rgba(13, 27, 51, 0.9)';
+        ctx.fillRect(barX, barY, barW, barH);
+        if (fillRatio > 0) {
+            ctx.fillStyle = statusColor;
+            ctx.fillRect(barX, barY, Math.round(barW * fillRatio), barH);
+        }
+
+        ctx.restore();
+    }
+
+    /**
      * Master rendering pass for the vacuum laboratory environment and telemetry.
      */
     function render() {
@@ -3491,7 +3826,9 @@
         drawChamberLighting(dom.ctx, width, height, glowIntensity);
         drawLaboratoryIndicators(dom.ctx, width, height, glowIntensity);
         drawAstrolabe(dom.ctx, width, height, glowIntensity);
+        drawEmpEffects(dom.ctx, width, height, glowIntensity);
         drawObjectives(dom.ctx);
+        drawEmpHud(dom.ctx);
         drawCanvasTelemetry();
     }
 
@@ -3511,6 +3848,7 @@
         }
 
         if (
+            areControlsLocked() ||
             astrolabeModel.isPuzzleCompleted ||
             gameState.isPaused ||
             gameState.gameStatus === GAME_STATUS.PAUSED ||
@@ -3559,6 +3897,7 @@
             gameState.gameStatus !== GAME_STATUS.VICTORY
         ) {
             missionState.scanPhase += deltaSeconds * 0.9;
+            updateEmpState(deltaSeconds);
             updateRingRotation(deltaSeconds);
             checkAllRingsAligned();
             checkTriangulation();
