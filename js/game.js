@@ -297,7 +297,22 @@
         criticalCount: 0,
         nearCriticalAnode: null,
         invulnerabilityTimer: 0,
-        lastPenaltyAnodeId: null
+        lastPenaltyAnodeId: null,
+        activeCollidingAnodeIds: new Set()
+    };
+
+    /**
+     * Challenge validation runtime state tracking all completion gates.
+     */
+    const challengeValidationState = {
+        ringsAligned: false,
+        triangulationValid: false,
+        targetDetected: false,
+        hazardSurvived: true,
+        isValid: false,
+        hasCompletedOnce: false,
+        statusLabel: 'IN PROGRESS',
+        failureReason: null
     };
 
     /**
@@ -708,6 +723,7 @@
         initializeObjectives(gameState.currentLevel);
         initializeEmp();
         initializeAnodes();
+        initializeChallengeValidation();
     }
 
     /* ======================================================================
@@ -877,6 +893,7 @@
         initializeObjectives(gameState.currentLevel);
         initializeEmp();
         initializeAnodes();
+        initializeChallengeValidation();
         resetInputState();
         syncHud();
         setStatusMessage(
@@ -919,6 +936,7 @@
             gameState.isGameOver = true;
             gameState.isVictory = false;
             updateObjectives();
+            validateChallenge();
             setStatusMessage('Optical filament integrity depleted. Game Over.');
         }
 
@@ -1585,6 +1603,7 @@
         anodeHazardState.nearCriticalAnode = null;
         anodeHazardState.invulnerabilityTimer = 0;
         anodeHazardState.lastPenaltyAnodeId = null;
+        anodeHazardState.activeCollidingAnodeIds.clear();
 
         for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
             const anode = anodeHazardState.anodes[i];
@@ -1714,9 +1733,88 @@
         }
     }
 
+    /* ======================================================================
+       REUSABLE COLLISION DETECTION SYSTEM
+       ====================================================================== */
+
+    /**
+     * Validates that a circle object has finite coordinates and a non-negative radius.
+     * @param {{x: number, y: number, radius: number}} circle
+     * @returns {boolean}
+     */
+    function isValidCircle(circle) {
+        return Boolean(
+            circle &&
+            typeof circle.x === 'number' &&
+            typeof circle.y === 'number' &&
+            typeof circle.radius === 'number' &&
+            Number.isFinite(circle.x) &&
+            Number.isFinite(circle.y) &&
+            Number.isFinite(circle.radius) &&
+            circle.radius >= 0
+        );
+    }
+
+    /**
+     * Validates that a rectangle object has finite coordinates and non-negative dimensions.
+     * @param {{x: number, y: number, width: number, height: number}} rect
+     * @returns {boolean}
+     */
+    function isValidRect(rect) {
+        return Boolean(
+            rect &&
+            typeof rect.x === 'number' &&
+            typeof rect.y === 'number' &&
+            typeof rect.width === 'number' &&
+            typeof rect.height === 'number' &&
+            Number.isFinite(rect.x) &&
+            Number.isFinite(rect.y) &&
+            Number.isFinite(rect.width) &&
+            Number.isFinite(rect.height) &&
+            rect.width >= 0 &&
+            rect.height >= 0
+        );
+    }
+
+    /**
+     * Performs circle-to-circle collision detection with safe coordinate/radius validation.
+     * @param {{x: number, y: number, radius: number}} circleA
+     * @param {{x: number, y: number, radius: number}} circleB
+     * @returns {boolean}
+     */
+    function checkCircleCollision(circleA, circleB) {
+        if (!isValidCircle(circleA) || !isValidCircle(circleB)) {
+            return false;
+        }
+
+        const dx = circleA.x - circleB.x;
+        const dy = circleA.y - circleB.y;
+        const radiusSum = circleA.radius + circleB.radius;
+        return dx * dx + dy * dy <= radiusSum * radiusSum;
+    }
+
+    /**
+     * Performs circle-to-rectangle collision detection with safe validation.
+     * @param {{x: number, y: number, radius: number}} circle
+     * @param {{x: number, y: number, width: number, height: number}} rect
+     * @returns {boolean}
+     */
+    function checkCircleRectCollision(circle, rect) {
+        if (!isValidCircle(circle) || !isValidRect(rect)) {
+            return false;
+        }
+
+        const closestX = Math.max(rect.x, Math.min(circle.x, rect.x + rect.width));
+        const closestY = Math.max(rect.y, Math.min(circle.y, rect.y + rect.height));
+        const dx = circle.x - closestX;
+        const dy = circle.y - closestY;
+        return dx * dx + dy * dy <= circle.radius * circle.radius;
+    }
+
     /**
      * Checks proximity and collision between the player's active ring/interaction point
-     * and critical overheating glass anodes.
+     * and critical overheating glass anodes using circle and rect collision checks.
+     * Prevents repeated penalties for the same continuous collision and during EMP lock.
      */
     function checkAnodeCollisions() {
         anodeHazardState.nearCriticalAnode = null;
@@ -1726,6 +1824,7 @@
             gameState.isPaused ||
             gameState.isGameOver ||
             gameState.isVictory ||
+            gameState.gameStatus === GAME_STATUS.LEVEL_COMPLETED ||
             astrolabeModel.isPuzzleCompleted ||
             missionState.targetDetected
         ) {
@@ -1746,8 +1845,14 @@
             return;
         }
 
+        const notchCircle = { x: notchX, y: notchY, radius: 6 };
         const dragPos = inputState.isDragging ? inputState.pointerLogicalPos : null;
+        const dragCircle = dragPos && Number.isFinite(dragPos.x) && Number.isFinite(dragPos.y)
+            ? { x: dragPos.x, y: dragPos.y, radius: 5 }
+            : null;
+
         let closestWarningDist = Infinity;
+        let penaltyTriggeredThisFrame = false;
 
         for (let i = 0; i < anodeHazardState.anodes.length; i += 1) {
             const anode = anodeHazardState.anodes[i];
@@ -1755,34 +1860,172 @@
                 continue;
             }
 
-            let minDist = Infinity;
-            if (anode.ringIndex === astrolabeModel.selectedRingIndex) {
-                minDist = Math.min(minDist, Math.hypot(notchX - anode.x, notchY - anode.y));
-            }
-            if (dragPos && Number.isFinite(dragPos.x) && Number.isFinite(dragPos.y)) {
-                minDist = Math.min(minDist, Math.hypot(dragPos.x - anode.x, dragPos.y - anode.y));
-            }
+            const hazardCircle = { x: anode.x, y: anode.y, radius: Math.max(8, cfg.hazardRadius - 6) };
+            const hazardRect = { x: anode.x - 12, y: anode.y - 10, width: 24, height: 20 };
+            const warningCircle = { x: anode.x, y: anode.y, radius: cfg.warningRadius };
+
+            const isActiveRingAnode = anode.ringIndex === astrolabeModel.selectedRingIndex;
+            const notchNear = isActiveRingAnode && checkCircleCollision(notchCircle, warningCircle);
+            const dragNear = dragCircle && checkCircleCollision(dragCircle, warningCircle);
 
             if (
                 (anode.status === ANODE_STATUS.CRITICAL ||
                     (anode.status === ANODE_STATUS.HEATING && anode.heatLevel >= 0.7)) &&
-                minDist <= cfg.warningRadius &&
-                minDist < closestWarningDist
+                (notchNear || dragNear)
             ) {
-                closestWarningDist = minDist;
-                anodeHazardState.nearCriticalAnode = anode;
+                const refX = notchNear ? notchX : dragCircle.x;
+                const refY = notchNear ? notchY : dragCircle.y;
+                const d = Math.hypot(refX - anode.x, refY - anode.y);
+                if (Number.isFinite(d) && d < closestWarningDist) {
+                    closestWarningDist = d;
+                    anodeHazardState.nearCriticalAnode = anode;
+                }
+            }
+
+            if (anode.status !== ANODE_STATUS.CRITICAL) {
+                anodeHazardState.activeCollidingAnodeIds.delete(anode.id);
+                continue;
+            }
+
+            const notchColliding =
+                isActiveRingAnode &&
+                (checkCircleCollision(notchCircle, hazardCircle) ||
+                    checkCircleRectCollision(notchCircle, hazardRect));
+            const dragColliding =
+                dragCircle &&
+                (checkCircleCollision(dragCircle, hazardCircle) ||
+                    checkCircleRectCollision(dragCircle, hazardRect));
+            const isColliding = notchColliding || dragColliding;
+
+            if (!isColliding) {
+                anodeHazardState.activeCollidingAnodeIds.delete(anode.id);
+                continue;
             }
 
             if (
+                !penaltyTriggeredThisFrame &&
                 !areControlsLocked() &&
                 anodeHazardState.invulnerabilityTimer <= 0 &&
-                anode.status === ANODE_STATUS.CRITICAL &&
-                minDist <= cfg.hazardRadius
+                !anodeHazardState.activeCollidingAnodeIds.has(anode.id)
             ) {
+                anodeHazardState.activeCollidingAnodeIds.add(anode.id);
                 applyAnodePenalty(anode);
-                break;
+                penaltyTriggeredThisFrame = true;
             }
         }
+    }
+
+    /* ======================================================================
+       CHALLENGE VALIDATION SYSTEM
+       ====================================================================== */
+
+    /**
+     * Initializes or resets the challenge validation state for the current level.
+     */
+    function initializeChallengeValidation() {
+        challengeValidationState.ringsAligned = false;
+        challengeValidationState.triangulationValid = false;
+        challengeValidationState.targetDetected = false;
+        challengeValidationState.hazardSurvived = true;
+        challengeValidationState.isValid = false;
+        challengeValidationState.hasCompletedOnce = false;
+        challengeValidationState.statusLabel = 'IN PROGRESS';
+        challengeValidationState.failureReason = null;
+    }
+
+    /**
+     * Handles one-time challenge validation success without advancing levels automatically.
+     */
+    function handleChallengeValidated() {
+        if (challengeValidationState.hasCompletedOnce) {
+            return;
+        }
+
+        challengeValidationState.hasCompletedOnce = true;
+        challengeValidationState.isValid = true;
+        challengeValidationState.statusLabel = 'CHALLENGE VALIDATED';
+        syncHud();
+        setStatusMessage(
+            `CHALLENGE VALIDATED — Alignment, star triangulation, target detection & hazard survival verified! Press R to reset.`
+        );
+    }
+
+    /**
+     * Validates all required puzzle and survival conditions:
+     * 1) All altitude rings aligned, 2) Star triangulation converged,
+     * 3) Target detected within tolerance, 4) Player survived hazards & timer.
+     * Prevents false success and repeated completion events.
+     * @returns {Object} Current challenge validation snapshot.
+     */
+    function validateChallenge() {
+        if (challengeValidationState.hasCompletedOnce) {
+            return { ...challengeValidationState };
+        }
+
+        if (gameState.isGameOver || gameState.lives <= 0 || gameState.remainingTime <= 0) {
+            challengeValidationState.isValid = false;
+            challengeValidationState.hazardSurvived = false;
+            challengeValidationState.statusLabel = 'CHALLENGE FAILED';
+            challengeValidationState.failureReason =
+                gameState.lives <= 0 ? 'Anode thermal depletion' : 'Dawn timer expired';
+            return { ...challengeValidationState };
+        }
+
+        const rings = astrolabeModel.rings;
+        const rays = triangulationState.rays;
+        const target = triangulationState.targetPoint;
+        const centroid = triangulationState.convergenceCentroid;
+
+        const ringsAligned =
+            Array.isArray(rings) &&
+            rings.length > 0 &&
+            astrolabeModel.alignedCount === rings.length &&
+            astrolabeModel.isPuzzleCompleted;
+
+        const triangulationValid =
+            Array.isArray(rays) &&
+            rays.length > 0 &&
+            triangulationState.isTriangulated &&
+            triangulationState.establishedCount === rays.length &&
+            triangulationState.intersections.length >= 2 &&
+            Boolean(centroid && Number.isFinite(centroid.x) && Number.isFinite(centroid.y));
+
+        const targetDetected =
+            Boolean(missionState.targetDetected) &&
+            missionState.completedCount === missionState.totalCount &&
+            missionState.totalCount > 0 &&
+            Boolean(
+                missionState.detectedPosition &&
+                target &&
+                Number.isFinite(missionState.detectedPosition.x) &&
+                Number.isFinite(missionState.detectedPosition.y) &&
+                Math.hypot(
+                    missionState.detectedPosition.x - target.x,
+                    missionState.detectedPosition.y - target.y
+                ) <= GAME_CONFIG.targetDetectionTolerancePx
+            );
+
+        const hazardSurvived =
+            !gameState.isGameOver &&
+            gameState.lives > 0 &&
+            gameState.remainingTime > 0 &&
+            !areControlsLocked() &&
+            anodeHazardState.activeCollidingAnodeIds.size === 0;
+
+        challengeValidationState.ringsAligned = ringsAligned;
+        challengeValidationState.triangulationValid = triangulationValid;
+        challengeValidationState.targetDetected = targetDetected;
+        challengeValidationState.hazardSurvived = hazardSurvived;
+
+        if (ringsAligned && triangulationValid && targetDetected && hazardSurvived) {
+            handleChallengeValidated();
+        } else {
+            challengeValidationState.isValid = false;
+            challengeValidationState.statusLabel = 'IN PROGRESS';
+            challengeValidationState.failureReason = null;
+        }
+
+        return { ...challengeValidationState };
     }
 
     /* ======================================================================
@@ -1843,9 +2086,11 @@
 
         ring.manualControl = true;
         ring.angle = normalizeAngle(ring.angle + deltaAngle);
+        checkAnodeCollisions();
         checkAllRingsAligned();
         checkTriangulation();
         detectTarget();
+        validateChallenge();
         return true;
     }
 
@@ -1952,28 +2197,48 @@
 
         if (key === 'ArrowLeft') {
             event.preventDefault();
+            if (areControlsLocked()) {
+                if (!event.repeat) {
+                    setStatusMessage('SYSTEM LOCKED — EMP active. Ring rotation disabled.');
+                }
+                return;
+            }
             inputState.keysPressed.left = true;
             return;
         }
 
         if (key === 'ArrowRight') {
             event.preventDefault();
+            if (areControlsLocked()) {
+                if (!event.repeat) {
+                    setStatusMessage('SYSTEM LOCKED — EMP active. Ring rotation disabled.');
+                }
+                return;
+            }
             inputState.keysPressed.right = true;
             return;
         }
 
         if (key === 'ArrowUp') {
             event.preventDefault();
-            if (!event.repeat && !areControlsLocked()) {
-                selectRing(astrolabeModel.selectedRingIndex + 1);
+            if (!event.repeat) {
+                if (areControlsLocked()) {
+                    setStatusMessage('SYSTEM LOCKED — EMP active. Ring selection disabled.');
+                } else {
+                    selectRing(astrolabeModel.selectedRingIndex + 1);
+                }
             }
             return;
         }
 
         if (key === 'ArrowDown') {
             event.preventDefault();
-            if (!event.repeat && !areControlsLocked()) {
-                selectRing(astrolabeModel.selectedRingIndex - 1);
+            if (!event.repeat) {
+                if (areControlsLocked()) {
+                    setStatusMessage('SYSTEM LOCKED — EMP active. Ring selection disabled.');
+                } else {
+                    selectRing(astrolabeModel.selectedRingIndex - 1);
+                }
             }
             return;
         }
@@ -3715,9 +3980,9 @@
             missionState.objectives[missionState.activeObjectiveIndex] || missionState.objectives[0];
         const status = activeObj.status;
         const boxX = 36;
-        const boxY = 556;
+        const boxY = 548;
         const boxW = 282;
-        const boxH = 80;
+        const boxH = 96;
 
         const statusColor =
             status === OBJECTIVE_STATUS.COMPLETED
@@ -3733,9 +3998,11 @@
         // Recessed mission HUD backing card
         ctx.fillStyle = 'rgba(5, 12, 24, 0.78)';
         ctx.fillRect(boxX, boxY, boxW, boxH);
-        ctx.strokeStyle = status === OBJECTIVE_STATUS.COMPLETED
-            ? 'rgba(61, 255, 158, 0.45)'
-            : 'rgba(56, 232, 255, 0.22)';
+        ctx.strokeStyle = challengeValidationState.isValid
+            ? 'rgba(61, 255, 158, 0.48)'
+            : status === OBJECTIVE_STATUS.FAILED
+                ? 'rgba(255, 107, 87, 0.45)'
+                : 'rgba(56, 232, 255, 0.22)';
         ctx.lineWidth = 1.2;
         ctx.strokeRect(boxX, boxY, boxW, boxH);
 
@@ -3749,17 +4016,17 @@
         ctx.fillText(
             `MISSION OBJECTIVE [${missionState.completedCount}/${missionState.totalCount}]`,
             boxX + 12,
-            boxY + 20
+            boxY + 19
         );
 
         ctx.textAlign = 'right';
         ctx.fillStyle = statusColor;
-        ctx.fillText(status, boxX + boxW - 10, boxY + 20);
+        ctx.fillText(status, boxX + boxW - 10, boxY + 19);
 
         ctx.textAlign = 'left';
         ctx.font = '600 12px "Cascadia Code", "Consolas", monospace';
         ctx.fillStyle = GAME_CONFIG.colors.textPrimary;
-        ctx.fillText(activeObj.title, boxX + 12, boxY + 44);
+        ctx.fillText(activeObj.title, boxX + 12, boxY + 41);
 
         ctx.font = '500 10.5px "Cascadia Code", "Consolas", monospace';
         ctx.fillStyle = status === OBJECTIVE_STATUS.COMPLETED
@@ -3774,7 +4041,23 @@
                     : triangulationState.isConverging
                         ? 'Scanning convergence zone...'
                         : activeObj.description;
-        ctx.fillText(subText, boxX + 12, boxY + 64);
+        ctx.fillText(subText, boxX + 12, boxY + 60);
+
+        // Challenge validation result & condition checklist
+        const cv = challengeValidationState;
+        ctx.font = '600 10px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = cv.isValid
+            ? GAME_CONFIG.colors.alignedGreen
+            : cv.statusLabel === 'CHALLENGE FAILED'
+                ? GAME_CONFIG.colors.warnRed
+                : GAME_CONFIG.colors.cyan;
+
+        const validationText = cv.isValid
+            ? 'VALIDATOR: CHALLENGE VALIDATED'
+            : cv.statusLabel === 'CHALLENGE FAILED'
+                ? `VALIDATOR: FAILED (${cv.failureReason || 'LOSS'})`
+                : `VALIDATOR: ALN[${cv.ringsAligned ? 'OK' : '--'}] TRI[${cv.triangulationValid ? 'OK' : '--'}] TGT[${cv.targetDetected ? 'OK' : '--'}]`;
+        ctx.fillText(validationText, boxX + 12, boxY + 82);
 
         ctx.restore();
     }
@@ -3817,7 +4100,16 @@
         drawTriangulationFeedback(ctx, glowIntensity);
         drawTargetDetectionEffects(ctx, glowIntensity);
 
-        if (missionState.targetDetected) {
+        if (challengeValidationState.isValid) {
+            ctx.save();
+            ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowColor = GAME_CONFIG.colors.alignedGreen;
+            ctx.shadowBlur = 12;
+            ctx.fillText('CHALLENGE VALIDATED // TARGET IDENTIFIED', centerX, centerY - outerRadius - 22);
+            ctx.restore();
+        } else if (missionState.targetDetected) {
             ctx.save();
             ctx.font = '700 15px "Cascadia Code", "Consolas", monospace';
             ctx.textAlign = 'center';
@@ -4239,21 +4531,29 @@
             ctx.restore();
         }
 
-        // Brief recovery shield halo around the active ring's notch during invulnerability
-        if (anodeHazardState.invulnerabilityTimer > 0) {
+        // Active ring collision boundary ring (drawn when any anode is hot/critical)
+        if (anodeHazardState.criticalCount > 0 || anodeHazardState.invulnerabilityTimer > 0) {
             const activeRing = astrolabeModel.rings[astrolabeModel.selectedRingIndex];
             if (activeRing && Number.isFinite(activeRing.radius)) {
                 const notchWorldAngle = normalizeAngle(activeRing.angle + activeRing.pointerOffset);
                 const nx = astrolabeModel.centerX + Math.cos(notchWorldAngle) * activeRing.radius;
                 const ny = astrolabeModel.centerY + Math.sin(notchWorldAngle) * activeRing.radius;
 
-                ctx.strokeStyle = `rgba(56, 232, 255, ${0.45 + glowIntensity * 0.35})`;
-                ctx.lineWidth = 1.8;
-                ctx.setLineDash([4, 3]);
-                ctx.beginPath();
-                ctx.arc(nx, ny, 16, 0, TWO_PI);
-                ctx.stroke();
-                ctx.setLineDash([]);
+                if (anodeHazardState.invulnerabilityTimer > 0) {
+                    ctx.strokeStyle = `rgba(56, 232, 255, ${0.45 + glowIntensity * 0.35})`;
+                    ctx.lineWidth = 1.8;
+                    ctx.setLineDash([4, 3]);
+                    ctx.beginPath();
+                    ctx.arc(nx, ny, 16, 0, TWO_PI);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+                } else {
+                    ctx.strokeStyle = 'rgba(255, 190, 77, 0.5)';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.arc(nx, ny, 6, 0, TWO_PI);
+                    ctx.stroke();
+                }
             }
         }
 
@@ -4431,6 +4731,7 @@
         if (
             !gameState.isPaused &&
             gameState.gameStatus !== GAME_STATUS.PAUSED &&
+            gameState.gameStatus !== GAME_STATUS.LEVEL_COMPLETED &&
             gameState.gameStatus !== GAME_STATUS.GAME_OVER &&
             gameState.gameStatus !== GAME_STATUS.VICTORY
         ) {
@@ -4443,6 +4744,7 @@
             checkTriangulation();
             detectTarget();
             updateObjectives();
+            validateChallenge();
         }
 
         if (gameState.gameStatus === GAME_STATUS.PLAYING && !gameState.isPaused) {
@@ -4455,6 +4757,7 @@
                 gameState.isGameOver = true;
                 gameState.isVictory = false;
                 updateObjectives();
+                validateChallenge();
                 setStatusMessage('Dawn arrived before triangulation completed. Game Over.');
                 syncHud();
                 return;
