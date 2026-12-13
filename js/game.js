@@ -271,8 +271,44 @@
             }),
             targetOffset: Object.freeze({ dxRatio: -0.15, dyRatio: 0.13 })
         }),
-        3: Object.freeze({ name: 'Sector III Drift', difficulty: 'Medium', targetAngles: Object.freeze([(2 * Math.PI) / 3, (5 * Math.PI) / 4, Math.PI / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.14, dyRatio: 0.14 }) }),
-        4: Object.freeze({ name: 'Sector IV Surge', difficulty: 'Hard', targetAngles: Object.freeze([(5 * Math.PI) / 6, Math.PI / 3, (3 * Math.PI) / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.17, dyRatio: -0.1 }) }),
+        3: Object.freeze({
+            name: 'Sector III Drift',
+            difficulty: 'Hard',
+            timeLimitSeconds: 135,
+            initialAngles: Object.freeze([Math.PI / 4, (5 * Math.PI) / 6, (7 * Math.PI) / 6]),
+            targetAngles: Object.freeze([(2 * Math.PI) / 3, (5 * Math.PI) / 4, Math.PI / 4]),
+            toleranceRad: GAME_CONFIG.alignmentToleranceRad,
+            triangulationTolerancePx: 26,
+            ringSpeedScale: 1.65,
+            anodeHeatScale: 1.55,
+            emp: Object.freeze({
+                initialDelaySeconds: 12,
+                cooldownSeconds: 15,
+                warningDuration: 3.2,
+                activeDuration: 5.5,
+                recoveryDuration: 2
+            }),
+            targetOffset: Object.freeze({ dxRatio: 0.19, dyRatio: 0.16 })
+        }),
+        4: Object.freeze({
+            name: 'EMP Interference',
+            difficulty: 'Advanced',
+            timeLimitSeconds: 125,
+            initialAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]),
+            targetAngles: Object.freeze([(5 * Math.PI) / 6, Math.PI / 3, (3 * Math.PI) / 2]),
+            toleranceRad: (4.2 * Math.PI) / 180,
+            triangulationTolerancePx: 22,
+            ringSpeedScale: 1.5,
+            anodeHeatScale: 1.65,
+            emp: Object.freeze({
+                initialDelaySeconds: 7,
+                cooldownSeconds: 10,
+                warningDuration: 3,
+                activeDuration: 6,
+                recoveryDuration: 1.8
+            }),
+            targetOffset: Object.freeze({ dxRatio: -0.2, dyRatio: -0.14 })
+        }),
         5: Object.freeze({ name: 'Sector V Aperture', difficulty: 'Hard', targetAngles: Object.freeze([(7 * Math.PI) / 6, (5 * Math.PI) / 3, Math.PI / 6]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.18, dyRatio: 0.08 }) }),
         6: Object.freeze({ name: 'Sector VI Thermal', difficulty: 'Hard', targetAngles: Object.freeze([(4 * Math.PI) / 3, (7 * Math.PI) / 4, Math.PI / 2]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: -0.12, dyRatio: 0.17 }) }),
         7: Object.freeze({ name: 'Dawn Apex', difficulty: 'Hard', targetAngles: Object.freeze([(3 * Math.PI) / 2, Math.PI / 4, (5 * Math.PI) / 4]), toleranceRad: GAME_CONFIG.alignmentToleranceRad, targetOffset: Object.freeze({ dxRatio: 0.15, dyRatio: -0.15 }) })
@@ -318,20 +354,34 @@
         ]),
         3: Object.freeze([
             Object.freeze({
+                id: 'align_rings_l3',
+                type: 'RING_ALIGNMENT',
+                title: 'Stabilize Sector III Drift',
+                description: 'Align all 3 high-drift rings within 5°',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            }),
+            Object.freeze({
                 id: 'identify_target_l3',
                 type: 'TARGET_DETECTION',
                 title: 'Triangulate Sector III Target',
-                description: 'Converge all 3 star bearings within optical tolerance',
-                initialStatus: OBJECTIVE_STATUS.ACTIVE
+                description: 'Converge star bearings within 26px lock',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
             })
         ]),
         4: Object.freeze([
             Object.freeze({
+                id: 'align_rings_l4',
+                type: 'RING_ALIGNMENT',
+                title: 'Calibrate Rings Under EMP',
+                description: 'Align all 3 rings within 4.2° tolerance',
+                initialStatus: OBJECTIVE_STATUS.ACTIVE
+            }),
+            Object.freeze({
                 id: 'identify_target_l4',
                 type: 'TARGET_DETECTION',
                 title: 'Triangulate Sector IV Target',
-                description: 'Align rings while managing EMP surges & anodes',
-                initialStatus: OBJECTIVE_STATUS.ACTIVE
+                description: 'Lock bearings inside 22px target aperture',
+                initialStatus: OBJECTIVE_STATUS.LOCKED
             })
         ]),
         5: Object.freeze([
@@ -2275,8 +2325,12 @@
             return false;
         }
 
+        const detectionTolerance = Math.min(
+            GAME_CONFIG.targetDetectionTolerancePx,
+            getLevelTriangulationTolerance(gameState.currentLevel)
+        );
         const distToTarget = Math.hypot(centroid.x - target.x, centroid.y - target.y);
-        if (!Number.isFinite(distToTarget) || distToTarget > GAME_CONFIG.targetDetectionTolerancePx) {
+        if (!Number.isFinite(distToTarget) || distToTarget > detectionTolerance) {
             return false;
         }
 
@@ -5207,7 +5261,7 @@
         ctx.textAlign = 'left';
         ctx.fillStyle = GAME_CONFIG.colors.cyan;
         ctx.fillText(
-            `LVL ${gameState.currentLevel}/${GAME_CONFIG.totalLevels} // ${puzzleCfg.name.toUpperCase()} [${puzzleCfg.difficulty.toUpperCase()}]`,
+            `LEVEL ${gameState.currentLevel}/${GAME_CONFIG.totalLevels} // ${puzzleCfg.name.toUpperCase()} [${puzzleCfg.difficulty.toUpperCase()}]`,
             42,
             48
         );
