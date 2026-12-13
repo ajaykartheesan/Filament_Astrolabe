@@ -66,6 +66,14 @@
         triangulationWarnPx: 75,
         targetDetectionTolerancePx: 38,
         targetDetectionBonus: 250,
+        scoring: Object.freeze({
+            ringAlignmentPoints: 100,
+            triangulationPoints: 200,
+            targetDetectionPoints: 250,
+            maxEfficiencyBonus: 150,
+            failedAttemptPenalty: 25,
+            feedbackDuration: 2.5
+        }),
         emp: Object.freeze({
             initialDelaySeconds: 18,
             cooldownSeconds: 24,
@@ -311,8 +319,35 @@
         hazardSurvived: true,
         isValid: false,
         hasCompletedOnce: false,
+        hasAwardedEfficiencyBonus: false,
         statusLabel: 'IN PROGRESS',
         failureReason: null
+    };
+
+    /**
+     * Player session and per-level performance statistics (decoupled from rendering).
+     */
+    const playerStats = {
+        totalRingAlignments: 0,
+        successfulTriangulations: 0,
+        targetsDetected: 0,
+        hazardCollisions: 0,
+        empEncounters: 0,
+        failedAttempts: 0,
+        levelTimeElapsed: 0,
+        totalTimeElapsed: 0,
+        totalScore: 0,
+        hasRecordedFailureForAttempt: false
+    };
+
+    /**
+     * Short transient HUD toast message for score/penalty feedback.
+     */
+    const hudFeedback = {
+        text: '',
+        color: GAME_CONFIG.colors.cyan,
+        timer: 0,
+        duration: GAME_CONFIG.scoring.feedbackDuration
     };
 
     /**
@@ -366,6 +401,7 @@
         isConverging: false,
         isIncorrectConvergence: false,
         isTriangulated: false,
+        hasAwardedTriangulationScore: false,
         cachedWidth: 0,
         cachedHeight: 0
     };
@@ -402,6 +438,7 @@
             manualControl: false,
             isSelected: index === GAME_CONFIG.initialSelectedRing,
             isAligned: false,
+            hasAwardedAlignmentScore: false,
             isLocked: false
         }))
     };
@@ -657,6 +694,7 @@
         triangulationState.isConverging = false;
         triangulationState.isIncorrectConvergence = false;
         triangulationState.isTriangulated = false;
+        triangulationState.hasAwardedTriangulationScore = false;
 
         for (let i = 0; i < triangulationState.rays.length; i += 1) {
             triangulationState.rays[i].isEstablished = false;
@@ -681,6 +719,7 @@
             ring.manualControl = false;
             ring.isSelected = i === astrolabeModel.selectedRingIndex;
             ring.isAligned = false;
+            ring.hasAwardedAlignmentScore = false;
             ring.isLocked = false;
         }
 
@@ -724,6 +763,7 @@
         initializeEmp();
         initializeAnodes();
         initializeChallengeValidation();
+        initializeStats(true);
     }
 
     /* ======================================================================
@@ -894,6 +934,7 @@
         initializeEmp();
         initializeAnodes();
         initializeChallengeValidation();
+        initializeStats(false);
         resetInputState();
         syncHud();
         setStatusMessage(
@@ -903,7 +944,82 @@
     }
 
     /**
-     * Adjusts the score safely, ensuring it never drops below zero.
+     * Initializes or resets per-level statistics, preserving session totals unless resetSession is true.
+     * @param {boolean} resetSession
+     */
+    function initializeStats(resetSession) {
+        playerStats.levelTimeElapsed = 0;
+        playerStats.hasRecordedFailureForAttempt = false;
+        hudFeedback.text = '';
+        hudFeedback.timer = 0;
+
+        if (resetSession) {
+            playerStats.totalRingAlignments = 0;
+            playerStats.successfulTriangulations = 0;
+            playerStats.targetsDetected = 0;
+            playerStats.hazardCollisions = 0;
+            playerStats.empEncounters = 0;
+            playerStats.failedAttempts = 0;
+            playerStats.totalTimeElapsed = 0;
+            playerStats.totalScore = GAME_CONFIG.initialScore;
+        } else {
+            playerStats.totalScore = gameState.score;
+        }
+    }
+
+    /**
+     * Safely increments a validated numeric player statistic.
+     * @param {string} statKey
+     * @param {number} [amount=1]
+     */
+    function recordStat(statKey, amount = 1) {
+        if (
+            typeof statKey !== 'string' ||
+            typeof playerStats[statKey] !== 'number' ||
+            typeof amount !== 'number' ||
+            !Number.isFinite(amount) ||
+            amount < 0
+        ) {
+            return;
+        }
+
+        playerStats[statKey] = Math.max(0, playerStats[statKey] + amount);
+    }
+
+    /**
+     * Triggers a short transient HUD toast message for score rewards or penalties.
+     * @param {string} message
+     * @param {string} [color]
+     */
+    function showHudFeedback(message, color = GAME_CONFIG.colors.cyan) {
+        if (typeof message !== 'string' || !message) {
+            return;
+        }
+
+        hudFeedback.text = message;
+        hudFeedback.color = color;
+        hudFeedback.timer = GAME_CONFIG.scoring.feedbackDuration;
+    }
+
+    /**
+     * Records a failed attempt once per attempt and applies a controlled score penalty.
+     */
+    function recordFailedAttempt() {
+        if (playerStats.hasRecordedFailureForAttempt) {
+            return;
+        }
+
+        playerStats.hasRecordedFailureForAttempt = true;
+        recordStat('failedAttempts', 1);
+        updateScore(-GAME_CONFIG.scoring.failedAttemptPenalty);
+        showHudFeedback(
+            `-${GAME_CONFIG.scoring.failedAttemptPenalty} ATTEMPT FAILED`,
+            GAME_CONFIG.colors.warnRed
+        );
+    }
+
+    /**
+     * Adjusts the score safely, ensuring it never drops below zero and syncing totalScore.
      * @param {number} points
      * @returns {number} Updated score.
      */
@@ -913,6 +1029,7 @@
         }
 
         gameState.score = Math.max(0, Math.round(gameState.score + points));
+        playerStats.totalScore = gameState.score;
         syncHud();
         return gameState.score;
     }
@@ -937,6 +1054,7 @@
             gameState.isVictory = false;
             updateObjectives();
             validateChallenge();
+            recordFailedAttempt();
             setStatusMessage('Optical filament integrity depleted. Game Over.');
         }
 
@@ -1030,6 +1148,23 @@
 
         const diff = getAngularDifference(ring.angle, ring.targetAngle);
         ring.isAligned = diff <= tolerance;
+
+        if (
+            ring.isAligned &&
+            !ring.hasAwardedAlignmentScore &&
+            !gameState.isPaused &&
+            !gameState.isGameOver &&
+            !gameState.isVictory
+        ) {
+            ring.hasAwardedAlignmentScore = true;
+            recordStat('totalRingAlignments', 1);
+            updateScore(GAME_CONFIG.scoring.ringAlignmentPoints);
+            showHudFeedback(
+                `+${GAME_CONFIG.scoring.ringAlignmentPoints} ${ring.label} ALIGNED`,
+                GAME_CONFIG.colors.cyan
+            );
+        }
+
         return ring.isAligned;
     }
 
@@ -1300,6 +1435,15 @@
                 !isSuccess && distToTarget > GAME_CONFIG.triangulationWarnPx;
 
             if (isSuccess && !wasTriangulated) {
+                if (!triangulationState.hasAwardedTriangulationScore) {
+                    triangulationState.hasAwardedTriangulationScore = true;
+                    recordStat('successfulTriangulations', 1);
+                    updateScore(GAME_CONFIG.scoring.triangulationPoints);
+                    showHudFeedback(
+                        `+${GAME_CONFIG.scoring.triangulationPoints} STAR TRIANGULATION`,
+                        GAME_CONFIG.colors.tungstenGold
+                    );
+                }
                 setStatusMessage(
                     `ASTROLABE ALIGNED — ${triangulationState.establishedCount}/${rays.length} star bearings triangulated! Target coordinates identified.`
                 );
@@ -1400,9 +1544,14 @@
         missionState.targetDetected = true;
         missionState.detectedPosition = { x: target.x, y: target.y };
         updateObjectives();
-        updateScore(GAME_CONFIG.targetDetectionBonus);
+        recordStat('targetsDetected', 1);
+        updateScore(GAME_CONFIG.scoring.targetDetectionPoints);
+        showHudFeedback(
+            `+${GAME_CONFIG.scoring.targetDetectionPoints} TARGET IDENTIFIED`,
+            GAME_CONFIG.colors.alignedGreen
+        );
         setStatusMessage(
-            `MISSION OBJECTIVE COMPLETED — Celestial target identified (+${GAME_CONFIG.targetDetectionBonus} pts)!`
+            `MISSION OBJECTIVE COMPLETED — Celestial target identified (+${GAME_CONFIG.scoring.targetDetectionPoints} pts)!`
         );
         return true;
     }
@@ -1536,6 +1685,8 @@
                 empState.stateTimer = cfg.activeDuration;
                 empState.stateDuration = cfg.activeDuration;
                 empState.cycleCount += 1;
+                recordStat('empEncounters', 1);
+                showHudFeedback('EMP SWITCH LOCK ACTIVE', GAME_CONFIG.colors.warnRed);
                 handleMouseUp();
                 setStatusMessage(
                     `SYSTEM LOCKED — EMP pulse active! Ring controls disabled for ${cfg.activeDuration.toFixed(1)}s.`
@@ -1723,8 +1874,10 @@
         anodeHazardState.invulnerabilityTimer = cfg.invulnerabilityDuration;
         anodeHazardState.lastPenaltyAnodeId = anode.id;
 
+        recordStat('hazardCollisions', 1);
         updateScore(-cfg.scorePenalty);
         updateLives(-1);
+        showHudFeedback(`-${cfg.scorePenalty} ANODE DAMAGE`, GAME_CONFIG.colors.warnRed);
 
         if (!gameState.isGameOver) {
             setStatusMessage(
@@ -1929,6 +2082,7 @@
         challengeValidationState.hazardSurvived = true;
         challengeValidationState.isValid = false;
         challengeValidationState.hasCompletedOnce = false;
+        challengeValidationState.hasAwardedEfficiencyBonus = false;
         challengeValidationState.statusLabel = 'IN PROGRESS';
         challengeValidationState.failureReason = null;
     }
@@ -1944,6 +2098,25 @@
         challengeValidationState.hasCompletedOnce = true;
         challengeValidationState.isValid = true;
         challengeValidationState.statusLabel = 'CHALLENGE VALIDATED';
+
+        if (!challengeValidationState.hasAwardedEfficiencyBonus) {
+            challengeValidationState.hasAwardedEfficiencyBonus = true;
+            const timeRatio = GAME_CONFIG.initialTimerSeconds > 0
+                ? gameState.remainingTime / GAME_CONFIG.initialTimerSeconds
+                : 0;
+            const bonus = Math.max(
+                0,
+                Math.min(
+                    GAME_CONFIG.scoring.maxEfficiencyBonus,
+                    Math.round(timeRatio * GAME_CONFIG.scoring.maxEfficiencyBonus)
+                )
+            );
+            if (bonus > 0) {
+                updateScore(bonus);
+                showHudFeedback(`+${bonus} EFFICIENCY BONUS`, GAME_CONFIG.colors.alignedGreen);
+            }
+        }
+
         syncHud();
         setStatusMessage(
             `CHALLENGE VALIDATED — Alignment, star triangulation, target detection & hazard survival verified! Press R to reset.`
@@ -4140,7 +4313,28 @@
     }
 
     /**
-     * Draws on-canvas telemetry synchronized with gameState.
+     * Reusable horizontal progress bar helper for HUD meters.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     * @param {number} ratio Value in [0, 1]
+     * @param {string} fillColor
+     * @param {string} [trackColor]
+     */
+    function drawProgressBar(ctx, x, y, width, height, ratio, fillColor, trackColor = 'rgba(13, 27, 51, 0.9)') {
+        const clamped = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+        ctx.fillStyle = trackColor;
+        ctx.fillRect(x, y, width, height);
+        if (clamped > 0) {
+            ctx.fillStyle = fillColor;
+            ctx.fillRect(x, y, Math.round(width * clamped), height);
+        }
+    }
+
+    /**
+     * Draws on-canvas telemetry synchronized with gameState, life pips, and progress bars.
      */
     function drawCanvasTelemetry() {
         if (!dom.ctx) {
@@ -4164,6 +4358,15 @@
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(`LIVES: ${gameState.lives}/${GAME_CONFIG.maxLives}`, 42, 92);
 
+        // Life indicator pips
+        for (let i = 0; i < GAME_CONFIG.maxLives; i += 1) {
+            const pipX = 148 + i * 16;
+            const pipY = 83;
+            const isAlive = i < gameState.lives;
+            ctx.fillStyle = isAlive ? GAME_CONFIG.colors.tungstenGold : 'rgba(137, 164, 194, 0.2)';
+            ctx.fillRect(pipX, pipY, 11, 8);
+        }
+
         const activeRing = astrolabeModel.rings[astrolabeModel.selectedRingIndex];
         ctx.fillStyle = GAME_CONFIG.colors.cyan;
         ctx.fillText(
@@ -4173,31 +4376,43 @@
         );
 
         const totalRings = astrolabeModel.rings.length;
-        ctx.fillStyle =
+        const alignedRatio = totalRings > 0 ? astrolabeModel.alignedCount / totalRings : 0;
+        const alignedColor =
             astrolabeModel.alignedCount === totalRings
                 ? GAME_CONFIG.colors.alignedGreen
                 : astrolabeModel.alignedCount > 0
                     ? GAME_CONFIG.colors.tungstenGold
                     : GAME_CONFIG.colors.textMuted;
+        ctx.fillStyle = alignedColor;
         ctx.fillText(`ALIGNED: ${astrolabeModel.alignedCount}/${totalRings}`, 42, 136);
+        drawProgressBar(ctx, 148, 128, 92, 6, alignedRatio, alignedColor);
 
         ctx.textAlign = 'right';
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(`STATUS: ${gameState.gameStatus}`, width - 42, 48);
-        ctx.fillStyle = GAME_CONFIG.colors.cyan;
+
+        const timerRatio = GAME_CONFIG.initialTimerSeconds > 0
+            ? gameState.remainingTime / GAME_CONFIG.initialTimerSeconds
+            : 0;
+        const timerColor = timerRatio <= 0.2 ? GAME_CONFIG.colors.warnRed : GAME_CONFIG.colors.cyan;
+        ctx.fillStyle = timerColor;
         ctx.fillText(`TIMER: ${formatTime(gameState.remainingTime)}`, width - 42, 70);
+        drawProgressBar(ctx, width - 208, 62, 54, 6, timerRatio, timerColor);
 
         const totalStars = triangulationState.rays.length;
-        ctx.fillStyle = triangulationState.isTriangulated
+        const bearingRatio = totalStars > 0 ? triangulationState.establishedCount / totalStars : 0;
+        const bearingColor = triangulationState.isTriangulated
             ? GAME_CONFIG.colors.alignedGreen
             : triangulationState.establishedCount > 0
                 ? GAME_CONFIG.colors.tungstenGold
                 : GAME_CONFIG.colors.textMuted;
+        ctx.fillStyle = bearingColor;
         ctx.fillText(
             `BEARINGS: ${triangulationState.establishedCount}/${totalStars}`,
             width - 42,
             92
         );
+        drawProgressBar(ctx, width - 208, 84, 54, 6, bearingRatio, bearingColor);
 
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(
@@ -4207,6 +4422,108 @@
         );
 
         ctx.restore();
+    }
+
+    /**
+     * Renders the player statistics panel cleanly inside the left laboratory bay.
+     * @param {CanvasRenderingContext2D} ctx
+     */
+    function drawStatsPanel(ctx) {
+        if (!ctx) {
+            return;
+        }
+
+        const boxX = 38;
+        const boxY = 208;
+        const boxW = 140;
+        const boxH = 284;
+
+        const rows = [
+            ['TIME', formatTime(playerStats.totalTimeElapsed), GAME_CONFIG.colors.cyan],
+            ['SCORE', String(playerStats.totalScore), GAME_CONFIG.colors.tungstenGold],
+            ['ALIGNS', String(playerStats.totalRingAlignments), GAME_CONFIG.colors.textPrimary],
+            ['TRIANG', String(playerStats.successfulTriangulations), GAME_CONFIG.colors.textPrimary],
+            ['TARGETS', String(playerStats.targetsDetected), GAME_CONFIG.colors.alignedGreen],
+            ['HAZARDS', String(playerStats.hazardCollisions), playerStats.hazardCollisions > 0 ? GAME_CONFIG.colors.warnRed : GAME_CONFIG.colors.textMuted],
+            ['EMP LCK', String(playerStats.empEncounters), playerStats.empEncounters > 0 ? GAME_CONFIG.colors.tungstenGold : GAME_CONFIG.colors.textMuted],
+            ['FAILED', String(playerStats.failedAttempts), playerStats.failedAttempts > 0 ? GAME_CONFIG.colors.warnRed : GAME_CONFIG.colors.textMuted]
+        ];
+
+        ctx.save();
+
+        ctx.fillStyle = 'rgba(5, 12, 24, 0.86)';
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+        ctx.fillStyle = GAME_CONFIG.colors.tungstenGold;
+        ctx.fillRect(boxX, boxY, boxW, 2);
+
+        ctx.font = '700 10.5px "Cascadia Code", "Consolas", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = GAME_CONFIG.colors.cyan;
+        ctx.fillText('PLAYER STATS', boxX + 10, boxY + 20);
+
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.14)';
+        ctx.beginPath();
+        ctx.moveTo(boxX + 8, boxY + 28);
+        ctx.lineTo(boxX + boxW - 8, boxY + 28);
+        ctx.stroke();
+
+        ctx.font = '600 10.5px "Cascadia Code", "Consolas", monospace';
+        for (let i = 0; i < rows.length; i += 1) {
+            const [label, value, valueColor] = rows[i];
+            const rowY = boxY + 50 + i * 30;
+
+            ctx.textAlign = 'left';
+            ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+            ctx.fillText(label, boxX + 10, rowY);
+
+            ctx.textAlign = 'right';
+            ctx.fillStyle = valueColor;
+            ctx.fillText(value, boxX + boxW - 10, rowY);
+        }
+
+        ctx.restore();
+    }
+
+    /**
+     * Renders short transient score/penalty feedback banner at top-center.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     */
+    function drawHudFeedback(ctx, width) {
+        if (!ctx || hudFeedback.timer <= 0 || !hudFeedback.text) {
+            return;
+        }
+
+        const alpha = Math.max(0, Math.min(1, hudFeedback.timer / 0.6));
+        const centerX = width * 0.5;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = '700 12px "Cascadia Code", "Consolas", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = hudFeedback.color;
+        ctx.shadowColor = hudFeedback.color;
+        ctx.shadowBlur = 8;
+        ctx.fillText(hudFeedback.text, centerX, 74);
+        ctx.restore();
+    }
+
+    /**
+     * Master HUD renderer organizing objective, hazard, EMP, stats, and telemetry panels.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     */
+    function drawHud(ctx, width) {
+        drawObjectives(ctx);
+        drawEmpHud(ctx);
+        drawAnodeHud(ctx);
+        drawStatsPanel(ctx);
+        drawCanvasTelemetry();
+        drawHudFeedback(ctx, width);
     }
 
     /**
@@ -4664,10 +4981,7 @@
         drawAstrolabe(dom.ctx, width, height, glowIntensity);
         drawAnodeHazards(dom.ctx, glowIntensity);
         drawEmpEffects(dom.ctx, width, height, glowIntensity);
-        drawObjectives(dom.ctx);
-        drawEmpHud(dom.ctx);
-        drawAnodeHud(dom.ctx);
-        drawCanvasTelemetry();
+        drawHud(dom.ctx, width);
     }
 
     /* ======================================================================
@@ -4728,6 +5042,10 @@
     function updateFrameState(deltaSeconds) {
         renderState.glowPhase += deltaSeconds * 2;
 
+        if (hudFeedback.timer > 0) {
+            hudFeedback.timer = Math.max(0, hudFeedback.timer - deltaSeconds);
+        }
+
         if (
             !gameState.isPaused &&
             gameState.gameStatus !== GAME_STATUS.PAUSED &&
@@ -4748,6 +5066,9 @@
         }
 
         if (gameState.gameStatus === GAME_STATUS.PLAYING && !gameState.isPaused) {
+            playerStats.levelTimeElapsed += deltaSeconds;
+            playerStats.totalTimeElapsed += deltaSeconds;
+
             const previousDisplay = formatTime(gameState.remainingTime);
             gameState.remainingTime = Math.max(0, gameState.remainingTime - deltaSeconds);
 
@@ -4758,6 +5079,7 @@
                 gameState.isVictory = false;
                 updateObjectives();
                 validateChallenge();
+                recordFailedAttempt();
                 setStatusMessage('Dawn arrived before triangulation completed. Game Over.');
                 syncHud();
                 return;
