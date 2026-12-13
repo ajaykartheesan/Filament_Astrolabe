@@ -72,6 +72,68 @@
     };
 
     /**
+     * Static ring blueprints for the concentric astrolabe altitude rings.
+     * Kept separate from mutable ring angles/states for future rotation phases.
+     */
+    const ASTROLABE_RING_BLUEPRINTS = Object.freeze([
+        Object.freeze({
+            id: 'outer',
+            label: 'ALT-I',
+            radiusRatio: 0.77,
+            thickness: 12,
+            tickStepDeg: 10,
+            pointerOffset: -Math.PI / 2,
+            accentColor: '#38e8ff'
+        }),
+        Object.freeze({
+            id: 'middle',
+            label: 'ALT-II',
+            radiusRatio: 0.56,
+            thickness: 10,
+            tickStepDeg: 15,
+            pointerOffset: Math.PI / 6,
+            accentColor: '#ffbe4d'
+        }),
+        Object.freeze({
+            id: 'inner',
+            label: 'ALT-III',
+            radiusRatio: 0.36,
+            thickness: 8,
+            tickStepDeg: 30,
+            pointerOffset: (5 * Math.PI) / 6,
+            accentColor: '#38e8ff'
+        })
+    ]);
+
+    /**
+     * Structured astrolabe instrument model (decoupled from gameState).
+     * Ready for independent ring rotation, interaction, alignment, and triangulation.
+     */
+    const astrolabeModel = {
+        centerX: GAME_CONFIG.logicalWidth * 0.5,
+        centerY: GAME_CONFIG.logicalHeight * 0.5,
+        outerRadius: 218,
+        starRadius: 24,
+        cachedWidth: 0,
+        cachedHeight: 0,
+        rings: ASTROLABE_RING_BLUEPRINTS.map((spec) => ({
+            id: spec.id,
+            label: spec.label,
+            radiusRatio: spec.radiusRatio,
+            radius: 0,
+            thickness: spec.thickness,
+            tickStepDeg: spec.tickStepDeg,
+            pointerOffset: spec.pointerOffset,
+            accentColor: spec.accentColor,
+            angle: 0,
+            targetAngle: 0,
+            tolerance: 0.08,
+            isSelected: false,
+            isAligned: false
+        }))
+    };
+
+    /**
      * Internal rendering, offscreen static cache, and animation loop state.
      */
     const renderState = {
@@ -148,6 +210,43 @@
     }
 
     /**
+     * Computes and caches proportional astrolabe geometry only when canvas dimensions change.
+     * @param {number} width
+     * @param {number} height
+     */
+    function syncAstrolabeGeometry(width, height) {
+        if (astrolabeModel.cachedWidth === width && astrolabeModel.cachedHeight === height) {
+            return;
+        }
+
+        const metrics = getEnvironmentMetrics(width, height);
+        const outerRadius = Math.round(metrics.chamberRadius * 0.87);
+
+        astrolabeModel.centerX = metrics.centerX;
+        astrolabeModel.centerY = metrics.centerY;
+        astrolabeModel.outerRadius = outerRadius;
+        astrolabeModel.starRadius = Math.max(18, Math.round(outerRadius * 0.11));
+        astrolabeModel.cachedWidth = width;
+        astrolabeModel.cachedHeight = height;
+
+        for (const ring of astrolabeModel.rings) {
+            ring.radius = Math.round(outerRadius * ring.radiusRatio);
+        }
+    }
+
+    /**
+     * Resets astrolabe ring rotation and alignment flags to baseline standby.
+     */
+    function resetAstrolabeModel() {
+        for (const ring of astrolabeModel.rings) {
+            ring.angle = 0;
+            ring.targetAngle = 0;
+            ring.isSelected = false;
+            ring.isAligned = false;
+        }
+    }
+
+    /**
      * Restores all gameState fields to their configured initial values.
      */
     function applyInitialGameState() {
@@ -161,6 +260,7 @@
         gameState.isVictory = false;
         gameState.targetsCompleted = 0;
         gameState.totalTargets = GAME_CONFIG.initialTargets;
+        resetAstrolabeModel();
     }
 
     /* ======================================================================
@@ -374,6 +474,7 @@
         dom.canvas.width = GAME_CONFIG.logicalWidth;
         dom.canvas.height = GAME_CONFIG.logicalHeight;
 
+        syncAstrolabeGeometry(GAME_CONFIG.logicalWidth, GAME_CONFIG.logicalHeight);
         invalidateEnvironmentCache();
         resizeCanvasDisplay();
         return true;
@@ -1093,6 +1194,434 @@
         ctx.restore();
     }
 
+    /* ======================================================================
+       TUNGSTEN-GLOW ASTROLABE RENDERING
+       ====================================================================== */
+
+    /**
+     * Draws subtle tungsten-gold and cyan light emission around the astrolabe instrument.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} centerX
+     * @param {number} centerY
+     * @param {number} outerRadius
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawAstrolabeGlow(ctx, centerX, centerY, outerRadius, glowIntensity) {
+        ctx.save();
+
+        const glowRadius = outerRadius * 1.12;
+        const emission = ctx.createRadialGradient(
+            centerX,
+            centerY,
+            outerRadius * 0.08,
+            centerX,
+            centerY,
+            glowRadius
+        );
+        emission.addColorStop(0, `rgba(255, 224, 148, ${0.18 + glowIntensity * 0.08})`);
+        emission.addColorStop(0.35, `rgba(255, 190, 77, ${0.1 + glowIntensity * 0.04})`);
+        emission.addColorStop(0.72, 'rgba(56, 232, 255, 0.045)');
+        emission.addColorStop(1, 'rgba(2, 5, 11, 0)');
+
+        ctx.fillStyle = emission;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, glowRadius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Subtle outer filament corona ring
+        ctx.strokeStyle = `rgba(255, 190, 77, ${0.16 + glowIntensity * 0.1})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, outerRadius + 6, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.restore();
+    }
+
+    /**
+     * Draws the outer mechanical astrolabe housing, metallic bevels, and degree graduations.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} centerX
+     * @param {number} centerY
+     * @param {number} outerRadius
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawOuterFrame(ctx, centerX, centerY, outerRadius, glowIntensity) {
+        const frameWidth = 14;
+        const innerRim = outerRadius - frameWidth;
+
+        ctx.save();
+
+        // Metallic tungsten-bronze outer housing ring
+        const bezelGradient = ctx.createLinearGradient(
+            centerX - outerRadius,
+            centerY - outerRadius,
+            centerX + outerRadius,
+            centerY + outerRadius
+        );
+        bezelGradient.addColorStop(0, '#5a3d16');
+        bezelGradient.addColorStop(0.28, '#e39f37');
+        bezelGradient.addColorStop(0.5, '#ffd782');
+        bezelGradient.addColorStop(0.74, '#9b641d');
+        bezelGradient.addColorStop(1, '#4a3111');
+
+        ctx.strokeStyle = bezelGradient;
+        ctx.lineWidth = frameWidth;
+        ctx.shadowColor = 'rgba(255, 190, 77, 0.25)';
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, outerRadius - frameWidth * 0.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        // Crisp outer and inner rim highlight hairlines
+        ctx.strokeStyle = 'rgba(255, 230, 168, 0.52)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, outerRadius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.42)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, innerRim, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Circular degree graduation ticks inside the housing bezel
+        for (let deg = 0; deg < 360; deg += 5) {
+            const rad = (deg * Math.PI) / 180;
+            const isCardinal = deg % 90 === 0;
+            const isMajor = deg % 30 === 0;
+            const isMedium = deg % 15 === 0;
+
+            const tickStart = innerRim + 1;
+            const tickEnd = innerRim + (isCardinal ? 11 : isMajor ? 9 : isMedium ? 6 : 4);
+
+            ctx.strokeStyle = isCardinal
+                ? GAME_CONFIG.colors.cyan
+                : isMajor
+                    ? 'rgba(255, 230, 168, 0.85)'
+                    : 'rgba(13, 24, 44, 0.72)';
+            ctx.lineWidth = isCardinal ? 2 : 1.1;
+
+            ctx.beginPath();
+            ctx.moveTo(centerX + Math.cos(rad) * tickStart, centerY + Math.sin(rad) * tickStart);
+            ctx.lineTo(centerX + Math.cos(rad) * tickEnd, centerY + Math.sin(rad) * tickEnd);
+            ctx.stroke();
+        }
+
+        // Four cardinal mechanical vernier lugs around the outer frame
+        for (let i = 0; i < 4; i += 1) {
+            const angle = (i * Math.PI) / 2;
+            const lugX = centerX + Math.cos(angle) * outerRadius;
+            const lugY = centerY + Math.sin(angle) * outerRadius;
+
+            ctx.save();
+            ctx.translate(lugX, lugY);
+            ctx.rotate(angle);
+
+            ctx.fillStyle = '#0d1b33';
+            ctx.strokeStyle = GAME_CONFIG.colors.tungstenGold;
+            ctx.lineWidth = 1.5;
+            ctx.fillRect(-6, -11, 12, 22);
+            ctx.strokeRect(-6, -11, 12, 22);
+
+            // Illuminated cyan vernier indicator pip on each cardinal lug
+            ctx.fillStyle = GAME_CONFIG.colors.cyan;
+            ctx.shadowColor = GAME_CONFIG.colors.cyan;
+            ctx.shadowBlur = 6 + glowIntensity * 4;
+            ctx.beginPath();
+            ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        ctx.restore();
+    }
+
+    /**
+     * Draws concentric metallic altitude rings structured for independent rotation and alignment.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} centerX
+     * @param {number} centerY
+     * @param {Array<Object>} rings
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawAltitudeRings(ctx, centerX, centerY, rings, glowIntensity) {
+        if (!Array.isArray(rings)) {
+            return;
+        }
+
+        for (const ring of rings) {
+            const halfBand = ring.thickness * 0.5;
+            const outerEdge = ring.radius + halfBand;
+            const innerEdge = ring.radius - halfBand;
+
+            ctx.save();
+            ctx.translate(centerX, centerY);
+            ctx.rotate(ring.angle);
+
+            // Metallic tungsten-gold altitude ring body
+            const ringGradient = ctx.createLinearGradient(-outerEdge, -outerEdge, outerEdge, outerEdge);
+            ringGradient.addColorStop(0, 'rgba(138, 87, 24, 0.9)');
+            ringGradient.addColorStop(0.32, 'rgba(255, 198, 92, 0.94)');
+            ringGradient.addColorStop(0.55, 'rgba(255, 232, 174, 0.96)');
+            ringGradient.addColorStop(0.8, 'rgba(199, 126, 30, 0.9)');
+            ringGradient.addColorStop(1, 'rgba(96, 61, 16, 0.9)');
+
+            ctx.strokeStyle = ringGradient;
+            ctx.lineWidth = ring.thickness;
+            ctx.shadowColor = 'rgba(255, 190, 77, 0.28)';
+            ctx.shadowBlur = 8 + glowIntensity * 4;
+            ctx.beginPath();
+            ctx.arc(0, 0, ring.radius, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.shadowBlur = 0;
+
+            // Inner recessed groove along the ring centerline
+            ctx.strokeStyle = 'rgba(7, 17, 34, 0.72)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(0, 0, ring.radius, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Outer & inner luminous edge highlights
+            ctx.strokeStyle = 'rgba(255, 230, 168, 0.65)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(0, 0, outerEdge, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = 'rgba(56, 232, 255, 0.38)';
+            ctx.beginPath();
+            ctx.arc(0, 0, innerEdge, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Circular measurement ticks along this ring's local coordinate system
+            const stepRad = (ring.tickStepDeg * Math.PI) / 180;
+            const steps = Math.round((Math.PI * 2) / stepRad);
+            for (let i = 0; i < steps; i += 1) {
+                const tickAngle = i * stepRad;
+                const isQuad = i % Math.max(1, Math.round(steps / 4)) === 0;
+                const tStart = innerEdge + 1;
+                const tEnd = outerEdge - 1;
+
+                ctx.strokeStyle = isQuad
+                    ? GAME_CONFIG.colors.cyan
+                    : 'rgba(11, 24, 46, 0.78)';
+                ctx.lineWidth = isQuad ? 1.6 : 1;
+
+                ctx.beginPath();
+                ctx.moveTo(Math.cos(tickAngle) * tStart, Math.sin(tickAngle) * tStart);
+                ctx.lineTo(Math.cos(tickAngle) * tEnd, Math.sin(tickAngle) * tEnd);
+                ctx.stroke();
+            }
+
+            // Bearing indicator / optical alignment notch on the ring
+            const notchAngle = ring.pointerOffset;
+            const notchX = Math.cos(notchAngle) * ring.radius;
+            const notchY = Math.sin(notchAngle) * ring.radius;
+
+            ctx.save();
+            ctx.translate(notchX, notchY);
+            ctx.rotate(notchAngle);
+
+            ctx.fillStyle = '#081326';
+            ctx.strokeStyle = ring.accentColor;
+            ctx.lineWidth = 1.5;
+            ctx.fillRect(-halfBand - 3, -5, ring.thickness + 6, 10);
+            ctx.strokeRect(-halfBand - 3, -5, ring.thickness + 6, 10);
+
+            ctx.fillStyle = ring.accentColor;
+            ctx.shadowColor = ring.accentColor;
+            ctx.shadowBlur = 7 + glowIntensity * 4;
+            ctx.beginPath();
+            ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            ctx.restore();
+        }
+    }
+
+    /**
+     * Draws secondary cyan radial indicators and optical sighting crosshairs.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} centerX
+     * @param {number} centerY
+     * @param {Array<Object>} rings
+     * @param {number} outerRadius
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawRadialMarkers(ctx, centerX, centerY, rings, outerRadius, glowIntensity) {
+        const innermostRadius = rings.length > 0 ? rings[rings.length - 1].radius - 14 : outerRadius * 0.3;
+        const sightingStart = Math.max(34, Math.round(innermostRadius * 0.62));
+        const sightingEnd = outerRadius - 18;
+
+        ctx.save();
+
+        // 8 subtle radial bearing sighting lines (4 cardinal + 4 ordinal)
+        for (let i = 0; i < 8; i += 1) {
+            const angle = (i * Math.PI) / 4;
+            const isCardinal = i % 2 === 0;
+
+            ctx.strokeStyle = isCardinal
+                ? 'rgba(56, 232, 255, 0.32)'
+                : 'rgba(255, 190, 77, 0.16)';
+            ctx.lineWidth = isCardinal ? 1.2 : 0.9;
+            ctx.setLineDash(isCardinal ? [5, 6] : [3, 8]);
+
+            ctx.beginPath();
+            ctx.moveTo(centerX + Math.cos(angle) * sightingStart, centerY + Math.sin(angle) * sightingStart);
+            ctx.lineTo(centerX + Math.cos(angle) * sightingEnd, centerY + Math.sin(angle) * sightingEnd);
+            ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        // Electric-cyan inward pointer triangles at the 4 cardinal outer reference axes
+        for (let i = 0; i < 4; i += 1) {
+            const angle = (i * Math.PI) / 2;
+            const tipRadius = outerRadius - 21;
+            const baseRadius = outerRadius - 14;
+
+            ctx.save();
+            ctx.translate(centerX, centerY);
+            ctx.rotate(angle);
+
+            ctx.fillStyle = GAME_CONFIG.colors.cyan;
+            ctx.shadowColor = GAME_CONFIG.colors.cyan;
+            ctx.shadowBlur = 6 + glowIntensity * 4;
+            ctx.beginPath();
+            ctx.moveTo(tipRadius, 0);
+            ctx.lineTo(baseRadius, -4);
+            ctx.lineTo(baseRadius, 4);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+        }
+
+        // Small cyan telemetry indicator nodes at ordinal positions outside the outer ring
+        if (rings.length > 0) {
+            const nodeOrbit = rings[0].radius + rings[0].thickness * 0.5 + 10;
+            for (let i = 0; i < 4; i += 1) {
+                const angle = (i * Math.PI) / 2 + Math.PI / 4;
+                const nx = centerX + Math.cos(angle) * nodeOrbit;
+                const ny = centerY + Math.sin(angle) * nodeOrbit;
+
+                ctx.fillStyle = `rgba(56, 232, 255, ${0.55 + glowIntensity * 0.3})`;
+                ctx.shadowColor = GAME_CONFIG.colors.cyan;
+                ctx.shadowBlur = 6;
+                ctx.beginPath();
+                ctx.arc(nx, ny, 2.1, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        ctx.restore();
+    }
+
+    /**
+     * Draws the central glowing tungsten star inside the astrolabe's innermost aperture.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} centerX
+     * @param {number} centerY
+     * @param {number} baseRadius
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawCentralStar(ctx, centerX, centerY, baseRadius, glowIntensity) {
+        ctx.save();
+        ctx.translate(centerX, centerY);
+
+        // Warm starlight bloom behind the filament star
+        const starBloom = ctx.createRadialGradient(0, 0, 2, 0, 0, baseRadius * 1.9);
+        starBloom.addColorStop(0, `rgba(255, 245, 212, ${0.55 + glowIntensity * 0.2})`);
+        starBloom.addColorStop(0.35, `rgba(255, 190, 77, ${0.28 + glowIntensity * 0.12})`);
+        starBloom.addColorStop(0.75, 'rgba(56, 232, 255, 0.08)');
+        starBloom.addColorStop(1, 'rgba(2, 5, 11, 0)');
+
+        ctx.fillStyle = starBloom;
+        ctx.beginPath();
+        ctx.arc(0, 0, baseRadius * 1.9, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Cyan optical containment reticle around the central star
+        const reticleRadius = Math.round(baseRadius * 1.28);
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, reticleRadius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // 8-point tungsten-gold astrolabe star
+        const spikeCount = 8;
+        const innerValley = Math.round(baseRadius * 0.26);
+        const primaryTip = baseRadius;
+        const secondaryTip = Math.round(baseRadius * 0.62);
+
+        const starGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, primaryTip);
+        starGrad.addColorStop(0, '#fff9e6');
+        starGrad.addColorStop(0.35, GAME_CONFIG.colors.tungstenCore);
+        starGrad.addColorStop(0.75, GAME_CONFIG.colors.tungstenGold);
+        starGrad.addColorStop(1, '#c97714');
+
+        ctx.fillStyle = starGrad;
+        ctx.strokeStyle = 'rgba(255, 236, 184, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.shadowColor = GAME_CONFIG.colors.tungstenGold;
+        ctx.shadowBlur = 12 + glowIntensity * 8;
+
+        ctx.beginPath();
+        for (let i = 0; i < spikeCount * 2; i += 1) {
+            const angle = (i * Math.PI) / spikeCount - Math.PI / 2;
+            const isTip = i % 2 === 0;
+            const isPrimary = i % 4 === 0;
+            const radius = isTip ? (isPrimary ? primaryTip : secondaryTip) : innerValley;
+            const px = Math.cos(angle) * radius;
+            const py = Math.sin(angle) * radius;
+
+            if (i === 0) {
+                ctx.moveTo(px, py);
+            } else {
+                ctx.lineTo(px, py);
+            }
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Brilliant central tungsten filament core
+        ctx.fillStyle = '#fff9e6';
+        ctx.shadowBlur = 14 + glowIntensity * 8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+    }
+
+    /**
+     * Master astrolabe drawing function composing outer frame, rings, markers, and central star.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     * @param {number} glowIntensity Normalized pulse factor in [0, 1].
+     */
+    function drawAstrolabe(ctx, width, height, glowIntensity) {
+        if (!ctx) {
+            return;
+        }
+
+        syncAstrolabeGeometry(width, height);
+        const { centerX, centerY, outerRadius, starRadius, rings } = astrolabeModel;
+
+        drawAstrolabeGlow(ctx, centerX, centerY, outerRadius, glowIntensity);
+        drawOuterFrame(ctx, centerX, centerY, outerRadius, glowIntensity);
+        drawAltitudeRings(ctx, centerX, centerY, rings, glowIntensity);
+        drawRadialMarkers(ctx, centerX, centerY, rings, outerRadius, glowIntensity);
+        drawCentralStar(ctx, centerX, centerY, starRadius, glowIntensity);
+    }
+
     /**
      * Draws on-canvas telemetry synchronized with gameState.
      */
@@ -1164,6 +1693,7 @@
 
         drawChamberLighting(dom.ctx, width, height, glowIntensity);
         drawLaboratoryIndicators(dom.ctx, width, height, glowIntensity);
+        drawAstrolabe(dom.ctx, width, height, glowIntensity);
         drawCanvasTelemetry();
     }
 
