@@ -426,6 +426,14 @@
     };
 
     /**
+     * End-screen modal button hit-testing and hover state.
+     */
+    const endScreenState = {
+        isRestartHovered: false,
+        restartButtonRect: null
+    };
+
+    /**
      * Countdown timer runtime state (decoupled from rendering).
      */
     const timerState = {
@@ -849,6 +857,8 @@
         gameState.isVictory = false;
         gameState.targetsCompleted = 0;
         gameState.totalTargets = astrolabeModel.rings.length;
+        endScreenState.isRestartHovered = false;
+        endScreenState.restartButtonRect = null;
         initializeTimer(getConfiguredTimeLimit(gameState.currentLevel));
         resetAstrolabeModel();
         initializeObjectives(gameState.currentLevel);
@@ -913,6 +923,25 @@
         }
         if (dom.statusBadge) {
             dom.statusBadge.textContent = gameState.gameStatus.replace(/_/g, ' ');
+            if (dom.statusBadge.style) {
+                if (gameState.gameStatus === GAME_STATUS.VICTORY) {
+                    dom.statusBadge.style.color = '#3dff9e';
+                    dom.statusBadge.style.borderColor = 'rgba(61, 255, 158, 0.45)';
+                    dom.statusBadge.style.backgroundColor = 'rgba(61, 255, 158, 0.14)';
+                } else if (gameState.gameStatus === GAME_STATUS.GAME_OVER) {
+                    dom.statusBadge.style.color = '#ff6b57';
+                    dom.statusBadge.style.borderColor = 'rgba(255, 107, 87, 0.45)';
+                    dom.statusBadge.style.backgroundColor = 'rgba(255, 107, 87, 0.14)';
+                } else if (gameState.gameStatus === GAME_STATUS.PLAYING) {
+                    dom.statusBadge.style.color = '#38e8ff';
+                    dom.statusBadge.style.borderColor = 'rgba(56, 232, 255, 0.42)';
+                    dom.statusBadge.style.backgroundColor = 'rgba(56, 232, 255, 0.12)';
+                } else {
+                    dom.statusBadge.style.color = '';
+                    dom.statusBadge.style.borderColor = '';
+                    dom.statusBadge.style.backgroundColor = '';
+                }
+            }
         }
     }
 
@@ -1049,12 +1078,16 @@
             : GAME_CONFIG.initialLevel;
 
         gameState.currentLevel = preservedLevel;
+        gameState.score = GAME_CONFIG.initialScore;
         gameState.lives = GAME_CONFIG.maxLives;
         gameState.gameStatus = GAME_STATUS.READY;
         gameState.isPaused = false;
         gameState.isGameOver = false;
         gameState.isVictory = false;
         gameState.targetsCompleted = 0;
+
+        endScreenState.isRestartHovered = false;
+        endScreenState.restartButtonRect = null;
 
         initializeTimer(getConfiguredTimeLimit(preservedLevel));
         resetAstrolabeModel();
@@ -1157,11 +1190,18 @@
         }
 
         if (
+            gameState.isVictory ||
+            gameState.isGameOver ||
+            gameState.gameStatus === GAME_STATUS.VICTORY ||
+            gameState.gameStatus === GAME_STATUS.GAME_OVER
+        ) {
+            return gameState.score;
+        }
+
+        if (
             points > 0 &&
             (gameState.gameStatus === GAME_STATUS.READY ||
-                gameState.gameStatus === GAME_STATUS.LEVEL_COMPLETED ||
-                gameState.isVictory ||
-                gameState.isGameOver)
+                gameState.gameStatus === GAME_STATUS.LEVEL_COMPLETED)
         ) {
             return gameState.score;
         }
@@ -1192,6 +1232,7 @@
         gameState.lives = Math.max(0, Math.min(GAME_CONFIG.maxLives, nextLives));
 
         if (gameState.lives === 0) {
+            recordFailedAttempt();
             gameState.gameStatus = GAME_STATUS.GAME_OVER;
             gameState.isPaused = false;
             gameState.isGameOver = true;
@@ -1199,8 +1240,7 @@
             resetInputState();
             updateObjectives();
             validateChallenge();
-            recordFailedAttempt();
-            setStatusMessage('Optical filament integrity depleted. Game Over.');
+            setStatusMessage('Optical filament integrity depleted. Game Over — Click RESTART LEVEL or press R.');
         }
 
         syncHud();
@@ -1374,6 +1414,7 @@
         timerState.hasTimedOut = true;
         timerState.warningLevel = TIMER_WARNING_LEVEL.EXPIRED;
         gameState.remainingTime = 0;
+        recordFailedAttempt();
         gameState.gameStatus = GAME_STATUS.GAME_OVER;
         gameState.isPaused = false;
         gameState.isGameOver = true;
@@ -1382,8 +1423,7 @@
         resetInputState();
         updateObjectives();
         validateChallenge();
-        recordFailedAttempt();
-        setStatusMessage('Dawn arrived before triangulation completed. Time expired — Game Over.');
+        setStatusMessage('Dawn arrived before triangulation completed. Time expired — Click RESTART LEVEL or press R.');
         syncHud();
     }
 
@@ -2494,9 +2534,17 @@
             showHudFeedback(`+${totalBonus} TIME & EFFICIENCY BONUS`, GAME_CONFIG.colors.alignedGreen);
         }
 
+        gameState.gameStatus = GAME_STATUS.VICTORY;
+        gameState.isVictory = true;
+        gameState.isPaused = false;
+        gameState.isGameOver = false;
+
+        const completedObj = missionState.objectives[0];
+        const challengeTitle = completedObj ? completedObj.title : `Level ${gameState.currentLevel}`;
+
         syncHud();
         setStatusMessage(
-            `CHALLENGE VALIDATED — Alignment, star triangulation, target detection & hazard survival verified! Press R to reset.`
+            `VICTORY — ${challengeTitle} (Level ${gameState.currentLevel}) complete! Final Score: ${gameState.score}. Click RESTART LEVEL or press R.`
         );
     }
 
@@ -2852,7 +2900,26 @@
     }
 
     /**
-     * Handles mouse down on the canvas to select a ring and begin click-and-drag rotation.
+     * Checks whether a logical coordinate falls within a rectangle bounds object.
+     * @param {number} x
+     * @param {number} y
+     * @param {{x: number, y: number, width: number, height: number}|null} rect
+     * @returns {boolean}
+     */
+    function isPointInRect(x, y, rect) {
+        return Boolean(
+            rect &&
+            Number.isFinite(x) &&
+            Number.isFinite(y) &&
+            x >= rect.x &&
+            x <= rect.x + rect.width &&
+            y >= rect.y &&
+            y <= rect.y + rect.height
+        );
+    }
+
+    /**
+     * Handles mouse down on the canvas to trigger end-screen restart or select/drag a ring.
      * @param {MouseEvent} event
      */
     function handleMouseDown(event) {
@@ -2862,6 +2929,17 @@
 
         const pos = getLogicalMousePosition(event);
         if (!pos) {
+            return;
+        }
+
+        if (
+            (gameState.isVictory ||
+                gameState.isGameOver ||
+                gameState.gameStatus === GAME_STATUS.VICTORY ||
+                gameState.gameStatus === GAME_STATUS.GAME_OVER) &&
+            isPointInRect(pos.x, pos.y, endScreenState.restartButtonRect)
+        ) {
+            resetCurrentLevel();
             return;
         }
 
@@ -2912,9 +2990,29 @@
         }
 
         if (!inputState.isDragging) {
+            if (
+                (gameState.isVictory ||
+                    gameState.isGameOver ||
+                    gameState.gameStatus === GAME_STATUS.VICTORY ||
+                    gameState.gameStatus === GAME_STATUS.GAME_OVER) &&
+                endScreenState.restartButtonRect
+            ) {
+                const hovered = isPointInRect(pos.x, pos.y, endScreenState.restartButtonRect);
+                endScreenState.isRestartHovered = hovered;
+                if (event.target === dom.canvas) {
+                    dom.canvas.style.cursor = hovered ? 'pointer' : 'default';
+                }
+                return;
+            }
+
+            endScreenState.isRestartHovered = false;
             if (event.target === dom.canvas) {
-                const hoverIndex = findRingAtPosition(pos.x, pos.y);
-                dom.canvas.style.cursor = hoverIndex !== -1 ? 'pointer' : 'default';
+                if (isGameplayActive() && !isChallengeConcluded() && !areControlsLocked()) {
+                    const hoverIndex = findRingAtPosition(pos.x, pos.y);
+                    dom.canvas.style.cursor = hoverIndex !== -1 ? 'pointer' : 'default';
+                } else {
+                    dom.canvas.style.cursor = 'default';
+                }
             }
             return;
         }
@@ -5402,6 +5500,207 @@
     }
 
     /**
+     * Computes the centered restart button bounds for Victory and Game Over screens.
+     * @param {number} width
+     * @param {number} height
+     * @returns {{x: number, y: number, width: number, height: number}}
+     */
+    function getEndScreenRestartRect(width, height) {
+        const panelH = 336;
+        const panelY = Math.round((height - panelH) * 0.5);
+        const btnW = 220;
+        const btnH = 38;
+        return {
+            x: Math.round((width - btnW) * 0.5),
+            y: panelY + panelH - 72,
+            width: btnW,
+            height: btnH
+        };
+    }
+
+    /**
+     * Renders a shared vacuum-laboratory modal shell for Victory and Game Over screens
+     * inside the central chamber without overlapping edge HUD cards.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     * @param {Object} options
+     */
+    function drawModalPanelShell(ctx, width, height, options) {
+        const panelW = 470;
+        const panelH = 336;
+        const panelX = Math.round((width - panelW) * 0.5);
+        const panelY = Math.round((height - panelH) * 0.5);
+        const centerX = width * 0.5;
+        const centerY = height * 0.5;
+        const accentColor = options.accentColor || GAME_CONFIG.colors.cyan;
+        const btnRect = getEndScreenRestartRect(width, height);
+        endScreenState.restartButtonRect = btnRect;
+
+        ctx.save();
+
+        // Soft chamber-centered backdrop so outer HUD cards remain sharp
+        const backdrop = ctx.createRadialGradient(centerX, centerY, 90, centerX, centerY, 340);
+        backdrop.addColorStop(0, 'rgba(2, 6, 14, 0.86)');
+        backdrop.addColorStop(0.78, 'rgba(2, 6, 14, 0.72)');
+        backdrop.addColorStop(1, 'rgba(2, 6, 14, 0)');
+        ctx.fillStyle = backdrop;
+        ctx.fillRect(panelX - 90, panelY - 50, panelW + 180, panelH + 100);
+
+        // Main modal card surface
+        ctx.fillStyle = 'rgba(5, 13, 27, 0.95)';
+        ctx.fillRect(panelX, panelY, panelW, panelH);
+
+        ctx.strokeStyle = options.borderColor || 'rgba(56, 232, 255, 0.45)';
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(panelX, panelY, panelW, panelH);
+
+        // Top glowing accent bar
+        ctx.fillStyle = accentColor;
+        ctx.shadowColor = accentColor;
+        ctx.shadowBlur = 10;
+        ctx.fillRect(panelX, panelY, panelW, 3);
+        ctx.shadowBlur = 0;
+
+        // Eyebrow label
+        ctx.textAlign = 'center';
+        ctx.font = '600 10.5px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+        ctx.fillText(options.eyebrow, centerX, panelY + 28);
+
+        // Main title (VICTORY / GAME OVER)
+        ctx.font = '700 26px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = accentColor;
+        ctx.shadowColor = accentColor;
+        ctx.shadowBlur = 12;
+        ctx.fillText(options.title, centerX, panelY + 60);
+        ctx.shadowBlur = 0;
+
+        // Subtitle / challenge name
+        ctx.font = '600 12px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = GAME_CONFIG.colors.tungstenCore;
+        ctx.fillText(options.subtitle, centerX, panelY + 84);
+
+        // Horizontal divider
+        ctx.strokeStyle = 'rgba(56, 232, 255, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(panelX + 28, panelY + 98);
+        ctx.lineTo(panelX + panelW - 28, panelY + 98);
+        ctx.stroke();
+
+        // Key-value telemetry summary rows
+        const rows = Array.isArray(options.rows) ? options.rows : [];
+        for (let i = 0; i < rows.length; i += 1) {
+            const [label, value, valueColor] = rows[i];
+            const rowY = panelY + 124 + i * 28;
+
+            ctx.textAlign = 'left';
+            ctx.font = '600 11.5px "Cascadia Code", "Consolas", monospace';
+            ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+            ctx.fillText(label, panelX + 34, rowY);
+
+            ctx.textAlign = 'right';
+            ctx.font = '700 12px "Cascadia Code", "Consolas", monospace';
+            ctx.fillStyle = valueColor || GAME_CONFIG.colors.textPrimary;
+            ctx.fillText(value, panelX + panelW - 34, rowY);
+        }
+
+        // Interactive Restart Button
+        const hovered = endScreenState.isRestartHovered;
+        ctx.fillStyle = hovered ? 'rgba(56, 232, 255, 0.22)' : 'rgba(13, 30, 56, 0.92)';
+        ctx.fillRect(btnRect.x, btnRect.y, btnRect.width, btnRect.height);
+
+        ctx.strokeStyle = hovered ? GAME_CONFIG.colors.tungstenGold : accentColor;
+        ctx.lineWidth = hovered ? 1.8 : 1.3;
+        ctx.strokeRect(btnRect.x, btnRect.y, btnRect.width, btnRect.height);
+
+        ctx.textAlign = 'center';
+        ctx.font = '700 12.5px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = hovered ? GAME_CONFIG.colors.tungstenCore : GAME_CONFIG.colors.textPrimary;
+        ctx.fillText('RESTART LEVEL', centerX, btnRect.y + 23);
+
+        // Keyboard instruction hint
+        ctx.font = '500 10.5px "Cascadia Code", "Consolas", monospace';
+        ctx.fillStyle = GAME_CONFIG.colors.textMuted;
+        ctx.fillText('Press R to restart current level', centerX, btnRect.y + btnRect.height + 19);
+
+        ctx.restore();
+    }
+
+    /**
+     * Renders the Victory summary screen when the current level challenge succeeds.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     */
+    function drawVictoryScreen(ctx, width, height) {
+        const objective = missionState.objectives[0];
+        const challengeTitle = objective ? objective.title : 'Celestial Calibration';
+
+        drawModalPanelShell(ctx, width, height, {
+            accentColor: GAME_CONFIG.colors.alignedGreen,
+            borderColor: 'rgba(61, 255, 158, 0.48)',
+            eyebrow: 'OPTICAL CHAMBER CALIBRATION COMPLETE',
+            title: 'VICTORY',
+            subtitle: `LEVEL ${gameState.currentLevel} // ${challengeTitle.toUpperCase()}`,
+            rows: [
+                ['FINAL SCORE', String(gameState.score), GAME_CONFIG.colors.tungstenGold],
+                ['TIME REMAINING', formatTime(gameState.remainingTime), GAME_CONFIG.colors.cyan],
+                ['LIVES REMAINING', `${gameState.lives}/${GAME_CONFIG.maxLives}`, GAME_CONFIG.colors.alignedGreen],
+                ['TARGETS COMPLETED', `${missionState.completedCount}/${missionState.totalCount}`, GAME_CONFIG.colors.alignedGreen]
+            ]
+        });
+    }
+
+    /**
+     * Renders the Game Over summary screen when lives or time reach zero.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     */
+    function drawGameOverScreen(ctx, width, height) {
+        const reason =
+            challengeValidationState.failureReason ||
+            (gameState.lives <= 0 ? 'Anode thermal depletion' : 'Dawn timer expired');
+
+        drawModalPanelShell(ctx, width, height, {
+            accentColor: GAME_CONFIG.colors.warnRed,
+            borderColor: 'rgba(255, 107, 87, 0.5)',
+            eyebrow: 'OPTICAL CHAMBER TERMINATED',
+            title: 'GAME OVER',
+            subtitle: `LEVEL ${gameState.currentLevel} OF ${GAME_CONFIG.totalLevels} // MISSION FAILED`,
+            rows: [
+                ['FINAL SCORE', String(gameState.score), GAME_CONFIG.colors.tungstenGold],
+                ['TARGETS COMPLETED', `${missionState.completedCount}/${missionState.totalCount}`, GAME_CONFIG.colors.cyan],
+                ['LIVES REMAINING', `${gameState.lives}/${GAME_CONFIG.maxLives}`, GAME_CONFIG.colors.warnRed],
+                ['FAILURE REASON', reason.toUpperCase(), GAME_CONFIG.colors.warnRed]
+            ]
+        });
+    }
+
+    /**
+     * Draws Victory or Game Over screen overlay when active; clears button bounds otherwise.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     */
+    function drawEndScreenOverlay(ctx, width, height) {
+        if (!ctx) {
+            return;
+        }
+
+        if (gameState.isVictory || gameState.gameStatus === GAME_STATUS.VICTORY) {
+            drawVictoryScreen(ctx, width, height);
+        } else if (gameState.isGameOver || gameState.gameStatus === GAME_STATUS.GAME_OVER) {
+            drawGameOverScreen(ctx, width, height);
+        } else {
+            endScreenState.restartButtonRect = null;
+            endScreenState.isRestartHovered = false;
+        }
+    }
+
+    /**
      * Master rendering pass for the vacuum laboratory environment and telemetry.
      */
     function render() {
@@ -5435,6 +5734,7 @@
         drawAnodeHazards(dom.ctx, glowIntensity);
         drawEmpEffects(dom.ctx, width, height, glowIntensity);
         drawHud(dom.ctx, width);
+        drawEndScreenOverlay(dom.ctx, width, height);
     }
 
     /* ======================================================================
