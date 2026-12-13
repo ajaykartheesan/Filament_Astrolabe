@@ -44,6 +44,17 @@
     });
 
     /**
+     * Supported countdown timer warning thresholds.
+     */
+    const TIMER_WARNING_LEVEL = Object.freeze({
+        NONE: 'NONE',
+        WARN_60: 'WARN_60',
+        WARN_30: 'WARN_30',
+        CRITICAL_10: 'CRITICAL_10',
+        EXPIRED: 'EXPIRED'
+    });
+
+    /**
      * Centralized immutable game configuration (Game ID: G1351).
      * Kept strictly separate from mutable runtime gameState.
      */
@@ -56,6 +67,16 @@
         initialLevel: 1,
         initialScore: 0,
         initialTimerSeconds: 180,
+        timer: Object.freeze({
+            defaultLimitSeconds: 180,
+            maxTimerSeconds: 300,
+            warning60Seconds: 60,
+            warning30Seconds: 30,
+            warning10Seconds: 10,
+            completionBonusPerSec: 1,
+            maxCompletionBonus: 180,
+            hazardTimePenaltySeconds: 5
+        }),
         maxLives: 3,
         initialTargets: 3,
         initialSelectedRing: 0,
@@ -351,6 +372,19 @@
     };
 
     /**
+     * Countdown timer runtime state (decoupled from rendering).
+     */
+    const timerState = {
+        limitSeconds: GAME_CONFIG.initialTimerSeconds,
+        warningLevel: TIMER_WARNING_LEVEL.NONE,
+        warned60: false,
+        warned30: false,
+        warned10: false,
+        hasTimedOut: false,
+        hasAwardedCompletionBonus: false
+    };
+
+    /**
      * EMP pulse hazard and switch-locking runtime state (decoupled from rendering).
      */
     const empState = {
@@ -566,7 +600,11 @@
      * @returns {string}
      */
     function formatTime(totalSeconds) {
-        const clamped = Math.max(0, Math.ceil(totalSeconds));
+        const safeSeconds =
+            typeof totalSeconds === 'number' && Number.isFinite(totalSeconds)
+                ? totalSeconds
+                : 0;
+        const clamped = Math.max(0, Math.ceil(safeSeconds));
         const minutes = Math.floor(clamped / 60);
         const seconds = clamped % 60;
         return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
@@ -751,13 +789,13 @@
         gameState.currentLevel = GAME_CONFIG.initialLevel;
         gameState.score = GAME_CONFIG.initialScore;
         gameState.lives = GAME_CONFIG.maxLives;
-        gameState.remainingTime = GAME_CONFIG.initialTimerSeconds;
         gameState.gameStatus = GAME_STATUS.READY;
         gameState.isPaused = false;
         gameState.isGameOver = false;
         gameState.isVictory = false;
         gameState.targetsCompleted = 0;
         gameState.totalTargets = astrolabeModel.rings.length;
+        initializeTimer(getConfiguredTimeLimit(gameState.currentLevel));
         resetAstrolabeModel();
         initializeObjectives(gameState.currentLevel);
         initializeEmp();
@@ -805,6 +843,19 @@
         }
         if (dom.hudTimer) {
             dom.hudTimer.textContent = formatTime(gameState.remainingTime);
+            if (dom.hudTimer.dataset) {
+                dom.hudTimer.dataset.warning = timerState.warningLevel;
+            }
+            if (dom.hudTimer.style) {
+                dom.hudTimer.style.color =
+                    timerState.warningLevel === TIMER_WARNING_LEVEL.CRITICAL_10 ||
+                    timerState.warningLevel === TIMER_WARNING_LEVEL.EXPIRED ||
+                    timerState.warningLevel === TIMER_WARNING_LEVEL.WARN_30
+                        ? '#ff6b57'
+                        : timerState.warningLevel === TIMER_WARNING_LEVEL.WARN_60
+                            ? '#ffbe4d'
+                            : '';
+            }
         }
         if (dom.statusBadge) {
             dom.statusBadge.textContent = gameState.gameStatus.replace(/_/g, ' ');
@@ -921,7 +972,6 @@
             : GAME_CONFIG.initialLevel;
 
         gameState.currentLevel = preservedLevel;
-        gameState.remainingTime = GAME_CONFIG.initialTimerSeconds;
         gameState.lives = GAME_CONFIG.maxLives;
         gameState.gameStatus = GAME_STATUS.READY;
         gameState.isPaused = false;
@@ -929,6 +979,7 @@
         gameState.isVictory = false;
         gameState.targetsCompleted = 0;
 
+        initializeTimer(getConfiguredTimeLimit(preservedLevel));
         resetAstrolabeModel();
         initializeObjectives(gameState.currentLevel);
         initializeEmp();
@@ -1060,6 +1111,224 @@
 
         syncHud();
         return gameState.lives;
+    }
+
+    /* ======================================================================
+       COUNTDOWN TIMER & TIME MANAGEMENT SYSTEM
+       ====================================================================== */
+
+    /**
+     * Resolves the configured countdown time limit in seconds for a level.
+     * @param {number} level
+     * @returns {number}
+     */
+    function getConfiguredTimeLimit(level) {
+        const puzzle = LEVEL_PUZZLE_CONFIGS[level];
+        if (
+            puzzle &&
+            typeof puzzle.timeLimitSeconds === 'number' &&
+            Number.isFinite(puzzle.timeLimitSeconds) &&
+            puzzle.timeLimitSeconds > 0
+        ) {
+            return Math.min(GAME_CONFIG.timer.maxTimerSeconds, puzzle.timeLimitSeconds);
+        }
+
+        const configured = GAME_CONFIG.timer.defaultLimitSeconds || GAME_CONFIG.initialTimerSeconds;
+        return Math.max(1, Math.min(GAME_CONFIG.timer.maxTimerSeconds, configured));
+    }
+
+    /**
+     * Initializes or resets the countdown timer and one-time warning flags for a level.
+     * @param {number} [limitSeconds]
+     */
+    function initializeTimer(limitSeconds) {
+        const fallback = getConfiguredTimeLimit(gameState.currentLevel);
+        const validLimit =
+            typeof limitSeconds === 'number' && Number.isFinite(limitSeconds) && limitSeconds > 0
+                ? Math.min(GAME_CONFIG.timer.maxTimerSeconds, limitSeconds)
+                : fallback;
+
+        timerState.limitSeconds = validLimit;
+        timerState.warningLevel = TIMER_WARNING_LEVEL.NONE;
+        timerState.warned60 = false;
+        timerState.warned30 = false;
+        timerState.warned10 = false;
+        timerState.hasTimedOut = false;
+        timerState.hasAwardedCompletionBonus = false;
+        gameState.remainingTime = validLimit;
+    }
+
+    /**
+     * Synchronizes the timer warning level from the current remaining time.
+     * @returns {string} Active TIMER_WARNING_LEVEL.
+     */
+    function syncTimerWarningLevel() {
+        const remaining = gameState.remainingTime;
+        const cfg = GAME_CONFIG.timer;
+
+        if (!Number.isFinite(remaining) || remaining <= 0) {
+            timerState.warningLevel = TIMER_WARNING_LEVEL.EXPIRED;
+        } else if (remaining <= cfg.warning10Seconds) {
+            timerState.warningLevel = TIMER_WARNING_LEVEL.CRITICAL_10;
+        } else if (remaining <= cfg.warning30Seconds) {
+            timerState.warningLevel = TIMER_WARNING_LEVEL.WARN_30;
+        } else if (remaining <= cfg.warning60Seconds) {
+            timerState.warningLevel = TIMER_WARNING_LEVEL.WARN_60;
+        } else {
+            timerState.warningLevel = TIMER_WARNING_LEVEL.NONE;
+        }
+
+        return timerState.warningLevel;
+    }
+
+    /**
+     * Triggers one-time 60s, 30s, and 10s countdown warnings for the current level.
+     */
+    function checkTimeWarnings() {
+        syncTimerWarningLevel();
+
+        if (gameState.remainingTime <= 0 || timerState.hasTimedOut) {
+            return;
+        }
+
+        const cfg = GAME_CONFIG.timer;
+        const remaining = gameState.remainingTime;
+
+        if (remaining <= cfg.warning10Seconds && !timerState.warned10) {
+            timerState.warned60 = true;
+            timerState.warned30 = true;
+            timerState.warned10 = true;
+            showHudFeedback('CRITICAL: 10s TO DAWN!', GAME_CONFIG.colors.warnRed);
+            setStatusMessage('CRITICAL DAWN ALERT — Less than 10 seconds remaining before saturation!');
+            syncHud();
+        } else if (remaining <= cfg.warning30Seconds && !timerState.warned30) {
+            timerState.warned60 = true;
+            timerState.warned30 = true;
+            showHudFeedback('WARNING: 30s REMAINING', GAME_CONFIG.colors.warnRed);
+            setStatusMessage('DAWN WARNING — 30 seconds remaining before chamber saturation!');
+            syncHud();
+        } else if (remaining <= cfg.warning60Seconds && !timerState.warned60) {
+            timerState.warned60 = true;
+            showHudFeedback('NOTICE: 60s REMAINING', GAME_CONFIG.colors.tungstenGold);
+            setStatusMessage('SOLAR NOTICE — 60 seconds remaining until dawn.');
+            syncHud();
+        }
+    }
+
+    /**
+     * Safely applies a time bonus or penalty without producing negative or invalid timer values.
+     * @param {number} deltaSeconds
+     * @returns {number} Clamped remaining time in seconds.
+     */
+    function adjustTimer(deltaSeconds) {
+        if (
+            typeof deltaSeconds !== 'number' ||
+            !Number.isFinite(deltaSeconds) ||
+            timerState.hasTimedOut ||
+            gameState.isGameOver ||
+            gameState.isVictory
+        ) {
+            return gameState.remainingTime;
+        }
+
+        const maxTime = GAME_CONFIG.timer.maxTimerSeconds;
+        gameState.remainingTime = Math.max(0, Math.min(maxTime, gameState.remainingTime + deltaSeconds));
+        checkTimeWarnings();
+
+        if (gameState.remainingTime === 0) {
+            handleTimeout();
+        } else {
+            syncHud();
+        }
+
+        return gameState.remainingTime;
+    }
+
+    /**
+     * Awards a configurable one-time completion-time score bonus when the challenge succeeds.
+     * @returns {number} Awarded bonus points.
+     */
+    function awardCompletionTimeBonus() {
+        if (timerState.hasAwardedCompletionBonus || gameState.isGameOver || timerState.hasTimedOut) {
+            return 0;
+        }
+
+        timerState.hasAwardedCompletionBonus = true;
+        const cfg = GAME_CONFIG.timer;
+        const rawBonus = Math.max(0, gameState.remainingTime) * cfg.completionBonusPerSec;
+        const bonus = Math.max(0, Math.min(cfg.maxCompletionBonus, Math.round(rawBonus)));
+
+        if (bonus > 0) {
+            updateScore(bonus);
+        }
+        return bonus;
+    }
+
+    /**
+     * Handles level timer expiration exactly once, halting gameplay and entering GAME_OVER.
+     */
+    function handleTimeout() {
+        if (
+            timerState.hasTimedOut ||
+            gameState.isGameOver ||
+            gameState.isVictory ||
+            challengeValidationState.hasCompletedOnce
+        ) {
+            return;
+        }
+
+        timerState.hasTimedOut = true;
+        timerState.warningLevel = TIMER_WARNING_LEVEL.EXPIRED;
+        gameState.remainingTime = 0;
+        gameState.gameStatus = GAME_STATUS.GAME_OVER;
+        gameState.isPaused = false;
+        gameState.isGameOver = true;
+        gameState.isVictory = false;
+
+        resetInputState();
+        updateObjectives();
+        validateChallenge();
+        recordFailedAttempt();
+        setStatusMessage('Dawn arrived before triangulation completed. Time expired — Game Over.');
+        syncHud();
+    }
+
+    /**
+     * Updates the active countdown timer using frame delta time while gameplay is running.
+     * @param {number} deltaSeconds
+     */
+    function updateCountdownTimer(deltaSeconds) {
+        if (typeof deltaSeconds !== 'number' || !Number.isFinite(deltaSeconds) || deltaSeconds <= 0) {
+            return;
+        }
+
+        if (
+            gameState.gameStatus !== GAME_STATUS.PLAYING ||
+            gameState.isPaused ||
+            gameState.isGameOver ||
+            gameState.isVictory ||
+            timerState.hasTimedOut ||
+            challengeValidationState.hasCompletedOnce
+        ) {
+            return;
+        }
+
+        playerStats.levelTimeElapsed += deltaSeconds;
+        playerStats.totalTimeElapsed += deltaSeconds;
+
+        const previousDisplay = formatTime(gameState.remainingTime);
+        gameState.remainingTime = Math.max(0, gameState.remainingTime - deltaSeconds);
+
+        checkTimeWarnings();
+
+        if (gameState.remainingTime === 0) {
+            handleTimeout();
+            return;
+        }
+
+        if (formatTime(gameState.remainingTime) !== previousDisplay) {
+            syncHud();
+        }
     }
 
     /* ======================================================================
@@ -1877,11 +2146,18 @@
         recordStat('hazardCollisions', 1);
         updateScore(-cfg.scorePenalty);
         updateLives(-1);
-        showHudFeedback(`-${cfg.scorePenalty} ANODE DAMAGE`, GAME_CONFIG.colors.warnRed);
+        showHudFeedback(
+            `-${cfg.scorePenalty}pts / -${GAME_CONFIG.timer.hazardTimePenaltySeconds}s ANODE`,
+            GAME_CONFIG.colors.warnRed
+        );
+
+        if (!gameState.isGameOver) {
+            adjustTimer(-GAME_CONFIG.timer.hazardTimePenaltySeconds);
+        }
 
         if (!gameState.isGameOver) {
             setStatusMessage(
-                `THERMAL PENALTY — Critical anode ${anode.id} contact! -1 Life, -${cfg.scorePenalty} Score.`
+                `THERMAL PENALTY — Critical anode ${anode.id} contact! -1 Life, -${cfg.scorePenalty} Score, -${GAME_CONFIG.timer.hazardTimePenaltySeconds}s Time.`
             );
         }
     }
@@ -2099,11 +2375,13 @@
         challengeValidationState.isValid = true;
         challengeValidationState.statusLabel = 'CHALLENGE VALIDATED';
 
+        let totalBonus = 0;
         if (!challengeValidationState.hasAwardedEfficiencyBonus) {
             challengeValidationState.hasAwardedEfficiencyBonus = true;
-            const timeRatio = GAME_CONFIG.initialTimerSeconds > 0
-                ? gameState.remainingTime / GAME_CONFIG.initialTimerSeconds
-                : 0;
+            const limit = timerState.limitSeconds > 0
+                ? timerState.limitSeconds
+                : GAME_CONFIG.initialTimerSeconds;
+            const timeRatio = limit > 0 ? gameState.remainingTime / limit : 0;
             const bonus = Math.max(
                 0,
                 Math.min(
@@ -2113,8 +2391,13 @@
             );
             if (bonus > 0) {
                 updateScore(bonus);
-                showHudFeedback(`+${bonus} EFFICIENCY BONUS`, GAME_CONFIG.colors.alignedGreen);
+                totalBonus += bonus;
             }
+        }
+
+        totalBonus += awardCompletionTimeBonus();
+        if (totalBonus > 0) {
+            showHudFeedback(`+${totalBonus} TIME & EFFICIENCY BONUS`, GAME_CONFIG.colors.alignedGreen);
         }
 
         syncHud();
@@ -4391,13 +4674,57 @@
         ctx.fillStyle = GAME_CONFIG.colors.textMuted;
         ctx.fillText(`STATUS: ${gameState.gameStatus}`, width - 42, 48);
 
-        const timerRatio = GAME_CONFIG.initialTimerSeconds > 0
-            ? gameState.remainingTime / GAME_CONFIG.initialTimerSeconds
+        const timeLimit = timerState.limitSeconds > 0
+            ? timerState.limitSeconds
+            : GAME_CONFIG.initialTimerSeconds;
+        const timerRatio = timeLimit > 0
+            ? Math.max(0, Math.min(1, gameState.remainingTime / timeLimit))
             : 0;
-        const timerColor = timerRatio <= 0.2 ? GAME_CONFIG.colors.warnRed : GAME_CONFIG.colors.cyan;
+        const warnLevel = timerState.warningLevel;
+        const criticalPulse = 0.6 + 0.4 * Math.sin(renderState.glowPhase * 3);
+        const timerColor =
+            warnLevel === TIMER_WARNING_LEVEL.EXPIRED || warnLevel === TIMER_WARNING_LEVEL.CRITICAL_10
+                ? GAME_CONFIG.colors.warnRed
+                : warnLevel === TIMER_WARNING_LEVEL.WARN_30
+                    ? '#ff8559'
+                    : warnLevel === TIMER_WARNING_LEVEL.WARN_60
+                        ? GAME_CONFIG.colors.tungstenGold
+                        : GAME_CONFIG.colors.cyan;
+
+        ctx.save();
+        if (warnLevel === TIMER_WARNING_LEVEL.CRITICAL_10) {
+            ctx.globalAlpha = criticalPulse;
+        }
         ctx.fillStyle = timerColor;
         ctx.fillText(`TIMER: ${formatTime(gameState.remainingTime)}`, width - 42, 70);
         drawProgressBar(ctx, width - 208, 62, 54, 6, timerRatio, timerColor);
+
+        if (warnLevel !== TIMER_WARNING_LEVEL.NONE) {
+            const warnLabel =
+                warnLevel === TIMER_WARNING_LEVEL.EXPIRED
+                    ? 'TIMEOUT'
+                    : warnLevel === TIMER_WARNING_LEVEL.CRITICAL_10
+                        ? 'CRIT <10s'
+                        : warnLevel === TIMER_WARNING_LEVEL.WARN_30
+                            ? 'WARN <30s'
+                            : 'WARN <60s';
+            ctx.font = '700 10.5px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(warnLabel, width - 218, 70);
+            ctx.font = '600 13px "Cascadia Code", "Consolas", monospace';
+        }
+        ctx.restore();
+
+        if (timerState.hasTimedOut) {
+            ctx.save();
+            ctx.font = '700 13px "Cascadia Code", "Consolas", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = GAME_CONFIG.colors.warnRed;
+            ctx.shadowColor = GAME_CONFIG.colors.warnRed;
+            ctx.shadowBlur = 10;
+            ctx.fillText('DAWN EXPIRED — TIME LIMIT REACHED (PRESS R TO RESET)', width * 0.5, 109);
+            ctx.restore();
+        }
 
         const totalStars = triangulationState.rays.length;
         const bearingRatio = totalStars > 0 ? triangulationState.establishedCount / totalStars : 0;
@@ -5048,6 +5375,7 @@
 
         if (
             !gameState.isPaused &&
+            !timerState.hasTimedOut &&
             gameState.gameStatus !== GAME_STATUS.PAUSED &&
             gameState.gameStatus !== GAME_STATUS.LEVEL_COMPLETED &&
             gameState.gameStatus !== GAME_STATUS.GAME_OVER &&
@@ -5065,30 +5393,7 @@
             validateChallenge();
         }
 
-        if (gameState.gameStatus === GAME_STATUS.PLAYING && !gameState.isPaused) {
-            playerStats.levelTimeElapsed += deltaSeconds;
-            playerStats.totalTimeElapsed += deltaSeconds;
-
-            const previousDisplay = formatTime(gameState.remainingTime);
-            gameState.remainingTime = Math.max(0, gameState.remainingTime - deltaSeconds);
-
-            if (gameState.remainingTime === 0) {
-                gameState.gameStatus = GAME_STATUS.GAME_OVER;
-                gameState.isPaused = false;
-                gameState.isGameOver = true;
-                gameState.isVictory = false;
-                updateObjectives();
-                validateChallenge();
-                recordFailedAttempt();
-                setStatusMessage('Dawn arrived before triangulation completed. Game Over.');
-                syncHud();
-                return;
-            }
-
-            if (formatTime(gameState.remainingTime) !== previousDisplay) {
-                syncHud();
-            }
-        }
+        updateCountdownTimer(deltaSeconds);
     }
 
     /**
