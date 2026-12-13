@@ -520,7 +520,7 @@
                 id: 'aperture_align_l5',
                 type: 'APERTURE_ALIGNMENT',
                 title: 'Align Star Bearings with the Aperture',
-                description: 'Center bearing intersection inside optical aperture',
+                description: 'Center bearings inside 20px optical aperture',
                 initialStatus: OBJECTIVE_STATUS.LOCKED
             }),
             Object.freeze({
@@ -536,7 +536,7 @@
                 id: 'thermal_stabilize_l6',
                 type: 'THERMAL_STABILIZATION',
                 title: 'Thermal Stabilization',
-                description: 'Hold safe chamber temp (<=55°C) for 4.0s via [C] vent',
+                description: 'Hold <=55°C for 4.0s using [C] coolant vent',
                 initialStatus: OBJECTIVE_STATUS.ACTIVE
             }),
             Object.freeze({
@@ -550,7 +550,7 @@
                 id: 'thermal_lock_l6',
                 type: 'THERMAL_OPTICAL_LOCK',
                 title: 'Thermal Optical Lock',
-                description: 'Triangulate while SAFE (<=55°C) & press [E] to lock',
+                description: 'Triangulate at <=55°C & press [E] to lock',
                 initialStatus: OBJECTIVE_STATUS.LOCKED
             })
         ]),
@@ -559,7 +559,7 @@
                 id: 'thermal_stabilize_l7',
                 type: 'THERMAL_STABILIZATION',
                 title: 'Thermal Stabilization',
-                description: 'Hold safe chamber temp (<=55°C) for 4.5s via [C] vent',
+                description: 'Hold <=55°C for 4.5s using [C] coolant vent',
                 initialStatus: OBJECTIVE_STATUS.ACTIVE
             }),
             Object.freeze({
@@ -5957,7 +5957,7 @@
         const status = activeObj.status;
         const boxX = 36;
         const boxY = 548;
-        const boxW = 282;
+        const boxW = 310;
         const boxH = 96;
 
         const statusColor =
@@ -6002,7 +6002,7 @@
         ctx.textAlign = 'left';
         ctx.font = '600 12px "Cascadia Code", "Consolas", monospace';
         ctx.fillStyle = GAME_CONFIG.colors.textPrimary;
-        ctx.fillText(activeObj.title, boxX + 12, boxY + 41);
+        ctx.fillText(activeObj.title, boxX + 12, boxY + 41, boxW - 24);
 
         ctx.font = '500 10.5px "Cascadia Code", "Consolas", monospace';
         ctx.fillStyle = status === OBJECTIVE_STATUS.COMPLETED
@@ -6017,7 +6017,7 @@
                     : triangulationState.isConverging
                         ? 'Scanning convergence zone...'
                         : activeObj.description;
-        ctx.fillText(subText, boxX + 12, boxY + 60);
+        ctx.fillText(subText, boxX + 12, boxY + 60, boxW - 24);
 
         // Challenge validation result & condition checklist
         const cv = challengeValidationState;
@@ -6698,9 +6698,10 @@
         ctx.font = '600 10px "Cascadia Code", "Consolas", monospace';
         ctx.fillStyle = GAME_CONFIG.colors.textPrimary;
         ctx.fillText(
-            `CHAMBER: ${Math.round(thermalState.temperature)}°C (SAFE <=${cfg.safeThreshold}°C)`,
+            `CHAMBER: ${Math.round(thermalState.temperature)}°C / <=${cfg.safeThreshold}°C`,
             boxX + 10,
-            boxY + 38
+            boxY + 38,
+            boxW - 20
         );
         const tempRatio = (thermalState.temperature - cfg.minTemp) / Math.max(1, cfg.maxTemp - cfg.minTemp);
         drawProgressBar(ctx, boxX + 10, boxY + 46, boxW - 20, 6, tempRatio, statusColor);
